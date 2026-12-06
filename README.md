@@ -30,12 +30,13 @@ primary's validator is running again on its **junk** identity (which is what a r
 A typical maintenance window costs **one to two euros** (one hour of a server). No second validator
 machine is needed for planned maintenance.
 
-**Voting gap per swap** (measured on mainnet, Nov 2026):
+**Voting gap per swap** (measured on mainnet, Nov/Dec 2026):
 
 | Client (primary and standby) | Gap | Measured how |
 |---|---|---|
+| Firedancer, native handoff (`FD_NATIVE_FAILOVER=1`, v26.11.2) | **0.15–0.16 s, no missed slot** | holder's "switching the identity" -> taker's "promotion success", from both validators' logs; the old voter's last vote was slot N, the new one voted from N+1 |
 | Agave (Jito-Agave 4.4.0) | 0.6–1.1 s | votor log lines of both validators |
-| Firedancer (FireBAM v26.10.8) | 2.8–3.3 s | wall clock from "old voter to junk" to "new voter staked" |
+| Firedancer, set-identity (FireBAM v26.10.8, v26.11.2) | 2.8–4.4 s | wall clock from "old voter to junk" to "new voter staked" |
 
 Example (Firedancer primary, a real run; some lines left out):
 
@@ -86,9 +87,9 @@ swaps, each on one validator so far:
 |---|---|
 | Agave → Agave (Jito-Agave 4.4.0) | **Proven**: failover, primary restart, failback with the staked key |
 | Firedancer → Firedancer (FireBAM v26.10.8) | **Proven**: several full maintenance runs with the staked key |
+| Firedancer → Firedancer, native handoff (v26.11.2, `FD_NATIVE_FAILOVER=1`) | **Proven**: full failover/failback with the staked key (Dec 2026), gaps 0.15 s / 0.16 s |
 | Agave → Firedancer | Works in principle; the vote history crosses clients. Agave → Firedancer has been used on mainnet, **Firedancer → Agave has not** (failback). Prove it on testnet first |
 | Firedancer → Agave | Not supported |
-| Frankendancer, either side | Not supported |
 
 Read [SAFETY.md](SAFETY.md) before using it on a staked validator. Report security issues privately, see [SECURITY.md](SECURITY.md).
 
@@ -106,7 +107,7 @@ region is allowed in every region where the provider offers it.
 | Provider | Plan | CPU | RAM | Disks | €/h | Regions | Evidence |
 |---|---|---|---|---|---|---|---|
 | cherry | `amd-epyc-9275f` | AMD EPYC 9275F (24c/48t, 4.10 GHz) | 384 GB | 2x NVMe 1TB + 2x NVMe 2TB | 1.50 | DE-Frankfurt, LT-Siauliai, NL-Amsterdam | qualified 2026-11-24 in LT-Siauliai: delivered 14 min, cold restart 157 s; 2026-11-24 real failover/failback (LT): delivered 13 min, caught up 153 s, gaps 4.0 s / 4.4 s |
-| cherry | `amd-threadripper-pro-7965wx` | AMD Threadripper PRO 7965WX (24c/48t, 4.20 GHz) | 512 GB | 2x NVMe 1TB + 2x NVMe 4TB | 1.68 | DE-Frankfurt, LT-Siauliai, NL-Amsterdam, SE-Stockholm | qualified 2026-11-23 (LT): delivered 10-12 min, cold restart 137 s, 4 real staked swaps + 1 full maintenance; 2026-11-25 full maintenance (ods): delivered 10 min, gaps 3.3 s / 2.8 s |
+| cherry | `amd-threadripper-pro-7965wx` | AMD Threadripper PRO 7965WX (24c/48t, 4.20 GHz) | 512 GB | 2x NVMe 1TB + 2x NVMe 4TB | 1.68 | DE-Frankfurt, LT-Siauliai, NL-Amsterdam, SE-Stockholm | qualified 2026-11-23 (LT): delivered 10-12 min, cold restart 137 s, 4 real staked swaps + 1 full maintenance; 2026-11-25 full maintenance (ods): delivered 10 min, gaps 3.3 s / 2.8 s; 2026-12-06 native handoff (ods, NL-Amsterdam): delivered 10 min, gaps 0.15 s / 0.16 s |
 | cherry | `amd-threadripper-pro-7975wx` | AMD Threadripper PRO 7975WX (32c/64t, 4.00 GHz) | 768 GB | 2x NVMe 1TB + 2x NVMe 4TB | 2.14 | DE-Frankfurt, LT-Siauliai, NL-Amsterdam, SE-Stockholm | qualified 2026-11-24 in DE-Frankfurt: delivered 11 min, cold restart 286 s |
 | cherry | `amd-epyc-9575F` | AMD EPYC 9575F (64c/128t, 3.30 GHz) | 384 GB | 2x NVMe 1TB + 2x NVMe 3TB | 2.31 | DE-Frankfurt, LT-Siauliai, NL-Amsterdam, SE-Stockholm | qualified 2026-11-24 in LT-Siauliai: delivered 13 min, cold restart 140 s (128 threads) |
 <!-- QUALIFIED-TABLE-FIREDANCER:END -->
@@ -176,8 +177,8 @@ and source.
   Agave refuses the switch, and changes nothing, if it cannot load it; the swap then restores the
   previous voter automatically.
 
-**Firedancer primary** (`PRIMARY_CLIENT=firedancer`, the default). Full Firedancer, not
-Frankendancer; tested with FireBAM v26.10.8 on Ubuntu 26.04.
+**Firedancer primary** (`PRIMARY_CLIENT=firedancer`, the default). Tested with FireBAM v26.10.8
+(Ubuntu 26.04) and Firedancer v26.11.2 (Ubuntu 24.04).
 - `[paths] identity_key` in your TOML points to the junk key.
 - ods talks to it with `firedancer get-identity / set-identity / wait` using your config file; it
   does not care how you run it (systemd, script, ...). The vote history is handed over with
@@ -189,8 +190,8 @@ Frankendancer; tested with FireBAM v26.10.8 on Ubuntu 26.04.
   history, the new one adopts it and votes. ods reaches the other node's failover listener through
   an SSH port forward, so port 8010 stays closed on both nodes. Needs `[failover] enabled = true`
   and `boot_to_standby = false` in your TOML (`ods doctor` checks both). Every ods check before and
-  after the switch stays the same. Measured on mainnet (v26.11.2, Buenos Aires <-> Stockholm,
-  ~240 ms RTT): **~0.16 s** from the holder stepping down to the taker's promotion, with no voted slot lost,
+  after the switch stays the same. Measured on mainnet (v26.11.2, primary and standby
+  ~240 ms apart): **0.15–0.16 s** from the holder stepping down to the taker's promotion, with no voted slot lost,
   vs ~4 s with `set-identity` (most of that is the CLI's start-up time, ~0.6 s per call).
 
 **Standby (rented):** chosen and verified automatically: enough threads and RAM for the client
@@ -303,7 +304,7 @@ of them.
   restarts faster on its own (systemd). ods is for planned maintenance.
 - **Hardware loss of the primary.** Use the same tooling to build a replacement, but that is a
   manual decision.
-- **Frankendancer**, and an Agave standby for a Firedancer primary.
+- **An Agave standby for a Firedancer primary.**
 
 ## License
 
