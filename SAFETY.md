@@ -52,6 +52,28 @@ how the tooling prevents that, what it was tested against, and where the remaini
 12. **Both nodes staked is detected and alerted** by `status`, `failback` and the watchdog (e.g. the
     primary was restarted with the staked key in its config during maintenance).
 
+## Native Firedancer handoff (`FD_NATIVE_FAILOVER=1`): how the invariants hold
+
+The switch (steps "primary -> junk, vote history, standby -> staked" and back) is replaced by one
+`firedancer failover promote` on the node that takes the identity. Everything before it (precheck,
+positive states, key push into tmpfs, safe window) and after it (positive states, votes on chain,
+key shredding) is unchanged.
+
+| Invariant | set-identity switch | native handoff |
+|---|---|---|
+| 1 start unstaked | `[paths] identity_key` = junk | the same; `boot_to_standby = false` is required (doctor) |
+| 3 old voter off first | ods: junk first, verified | Firedancer: the holder halts its signers and switches to a random junk key *before* it sends its final vote history; the taker installs the identity only after adopting it |
+| 4 re-check / verify | `get-identity` before and after | before: unchanged; after: the taker must positively report the staked key and the old holder must positively report a non-staked key, else exit 21 with the actual state |
+| 5 fresh vote history | `.bak` written by this switch | the holder's *final* history, sent by the holder itself over the authenticated channel; the taker waits until its replay reaches the history's finality anchor (`replay_behind` = refused) |
+| 6 key only for a swap | unchanged | unchanged: `to-standby` still pushes the key into tmpfs (promote needs the keypair), `to-primary` shreds it |
+| 9 retry only what changed nothing | exit 20 / 21 | promote exit 2 ("refused, no validator changed identity") -> 20 (retried by `failover`/`failback`); exit 3/4/other/killed -> 21, never acted on automatically |
+| 10 no late switches | `timeout -s KILL`, PID checks, restore | promote under `timeout -s KILL $FD_PROMOTE_TIMEOUT`; Firedancer's own channel finishes or aborts the handoff, so ods never restores automatically after a non-clean exit |
+| network | none | the channel is TLS with a signed challenge from each side (only holders of the identity key can ask for or answer a handoff); it runs through an SSH port forward, the listeners stay closed to the network (standby: `listen_address = 127.0.0.1`) |
+
+After the handoff the old holder runs a random in-memory junk key. ods switches it back to its own
+junk key (`set-identity`, outside the gap, the other node votes meanwhile), so it is classified as
+`junk` again for the next swap; if that fails it only alerts.
+
 ## Agave nodes (`PRIMARY_CLIENT=agave`, `STANDBY_CLIENT=agave`): how the invariants hold
 
 Checked against Jito-Agave v4.4.0 (`--help` and source, `validator/src/admin_rpc_service.rs`,
@@ -190,6 +212,10 @@ are finalized (a few minutes) before switching the primary to the staked key wit
   that is expected until the staked key is switched in). Firedancer's `set-identity` / vote-history
   behaviour may change between versions — run `ods-swap rehearse` and a dry run
   (`--dry-run`) after every Firedancer upgrade.
+- Native handoff (`FD_NATIVE_FAILOVER=1`): tested on mainnet with Firedancer v26.11.2 (one full
+  failover/failback, both directions, gaps 0.15 s / 0.16 s). Firedancer's failover is new: keep
+  `ods-swap rehearse` and a dry run after every Firedancer upgrade, and set `FD_NATIVE_FAILOVER=0`
+  to fall back to set-identity.
 - SSH host keys are trusted on first use per rented server (`StrictHostKeyChecking=accept-new`, a
   separate known_hosts file per server). A machine-in-the-middle at the provider during the first
   connection is not detected.

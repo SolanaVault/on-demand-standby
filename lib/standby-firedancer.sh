@@ -25,6 +25,10 @@
 #   s_bundle DIR           add the client-specific files to the standby bundle
 #   s_doctor               standby-specific doctor checks
 #   S_SETID_REFUSED        (optional) rc of s_setid meaning "refused, nothing changed"
+#   (FD_NATIVE_FAILOVER=1 only)
+#   s_promote_cmd KEY PORT remote: take the identity from the node behind 127.0.0.1:PORT (SSH forward)
+#   s_failover_target      "address:port" of the standby's failover listener, for an SSH forward
+#   s_log_ts_cmd TEXT      remote: epoch time of the last validator log line containing TEXT
 
 s_load_config(){
   local out
@@ -67,6 +71,10 @@ s_vh_fresh_cmd(){ echo "f=$(printf %q "$(s_vh_file)"); [ -s \"\$f\" ] && [ \$(st
 s_vh_fp_cmd(){ echo "stat -c '%i %s %y' $(printf %q "$(s_vh_file)")"; }
 s_vh_restore_cmd(){ echo "f=$(printf %q "$S_VH_DIR")/vh-restore-\$(date +%s).bin; cp -p $(printf %q "$(s_vh_file)") \"\$f\" && chown $S_USER:$S_USER \"\$f\" && echo \"\$f\""; }
 s_vh_incoming(){ echo "$S_VH_DIR/vote_history-$STAKED_PUBKEY.from-peer.bin"; }
+s_promote_cmd(){ echo "cd /tmp && timeout -s KILL $FD_PROMOTE_TIMEOUT $S_FD_BIN failover promote $(printf %q "$1") --address 127.0.0.1 --port $2 --yes --config $S_FD_CFG"; }
+# the standby listens on loopback only (see s_bundle): reached through the primary's SSH forward
+s_failover_target(){ fd_failover_target 127.0.0.1 "$T_FAILOVER_PORT"; }
+s_log_ts_cmd(){ fd_log_ts_sh "$S_LOG" "$1"; }
 s_wait_cmd(){ echo "cd /tmp && timeout 900 $S_FD_BIN wait --config $S_FD_CFG | tail -1"; }
 s_keys_new_cmd(){ local f; f=$(printf %q "$1")
   echo "test -f $f || (cd /tmp && rm -f identity && $S_FD_BIN keys new identity --config $S_FD_CFG >/dev/null 2>&1 && install -m 600 -o $S_USER -g $S_USER /tmp/identity $f && shred -u /tmp/identity)"; }
@@ -79,15 +87,15 @@ s_bundle(){ local d=$1 real rel
   cp "$ODS_ROOT/standby/standby.nft.in" "$d/standby.nft.in"
   cp "$ODS_ROOT"/standby/units/firedancer*.service "$d/units/"
   printf 'CONFIGURE_STAGES=%q\n' "$STANDBY_CONFIGURE_STAGES" >> "$d/config/standby.env"
-  python3 -I - "$STANDBY_FD_TOML" "$d/config/standby.toml.in" "$S_LED_MNT" "$S_ACC_MNT" "$S_JUNK_KEY" "${STANDBY_DROP_MULTICAST:-1}" <<'PY' || return 1
+  python3 -I - "$STANDBY_FD_TOML" "$d/config/standby.toml.in" "$S_LED_MNT" "$S_ACC_MNT" "$S_JUNK_KEY" "${STANDBY_DROP_MULTICAST:-1}" "$FD_NATIVE_FAILOVER" <<'PY' || return 1
 import re, sys
-src, dst, led, acc, junk, dropmc = sys.argv[1:]
+src, dst, led, acc, junk, dropmc, native = sys.argv[1:]
 s = open(src).read()
-def setkey(section, key, value, comment):
+def setkey(section, key, value, comment, raw=False):
     """replace key in [section] (top-level table only) or append it to the section"""
     global s
     m = re.search(r'(?m)^\[' + re.escape(section) + r'\]\s*$', s)
-    line = f'    {key} = "{value}"   # {comment}'
+    line = f'    {key} = {value if raw else chr(34) + value + chr(34)}   # {comment}'
     if not m:
         s += f'\n[{section}]\n{line}\n'; return
     nxt = re.search(r'(?m)^\[[^\]]+\]\s*$', s[m.end():])
@@ -110,9 +118,20 @@ if dropmc == '1':
         items = [x for x in re.findall(r'"([^"]+)"', m.group(2)) if not 224 <= int(x.split('.')[0]) <= 239]
         return m.group(1) + '[ ' + ', '.join('"%s"' % x for x in items) + ' ]'
     s = re.sub(r'(?m)^(\s*additional_shred_destinations_leader\s*=\s*)\[(.*?)\]', drop, s)
+# Firedancer >= v26.11 failover listener. FD_NATIVE_FAILOVER=1: on, loopback only (the primary
+# reaches it through its SSH connection), never booting as a failover standby (identity_key = junk).
+# Otherwise off: ods-swap then uses set-identity, which Firedancer discourages on failover-enabled nodes.
+if native == '1':
+    setkey('failover', 'enabled', 'true', 'ods: native handoff (FD_NATIVE_FAILOVER=1)', raw=True)
+    setkey('failover', 'listen_address', '127.0.0.1', 'ods: reached through SSH only')
+    setkey('failover', 'boot_to_standby', 'false', 'ods: boots on the junk identity_key', raw=True)
+elif re.search(r'(?m)^\[failover\]\s*$', s):
+    setkey('failover', 'enabled', 'false', 'ods: swaps use set-identity (FD_NATIVE_FAILOVER=0)', raw=True)
 import tomllib
 t = tomllib.loads(s.replace('@IFACE@', 'eth0'))          # must stay valid TOML
 assert t['paths']['identity_key'] == junk and t['net']['provider'] == 'socket'
+if native == '1':
+    assert t['failover']['enabled'] is True and t['failover']['listen_address'] == '127.0.0.1' and t['failover']['boot_to_standby'] is False
 assert t['paths']['accounts'].startswith(acc) and t['log']['path'].startswith(led)
 open(dst, 'w').write(s)
 PY

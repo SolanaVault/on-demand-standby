@@ -23,6 +23,16 @@ PRIMARY_STAKED_KEY=/etc/firedancer/keys/staked-identity.json
 PRIMARY_FD_CONFIG=/etc/firedancer/mainnet.toml
 # Firedancer binary on the primary (its exact build is shipped to the standby).
 FD_BIN=/opt/firedancer/bin/firedancer
+# 1 = swap with Firedancer's own coordinated handoff (`firedancer failover promote`, v26.11+) instead
+# of set-identity on both nodes: ~0.2 s voting gap instead of ~3-4 s. Firedancer on both nodes only.
+# Needs [failover] enabled = true (and boot_to_standby = false) in PRIMARY_FD_CONFIG; listen_address
+# can be 127.0.0.1 and the port stays closed: ods reaches the listeners through its SSH connection.
+# The standby gets enabled = true, listen_address = 127.0.0.1. With 0, the standby gets enabled = false.
+FD_NATIVE_FAILOVER=0
+# Local port on the node that dials, forwarded over SSH to the other node's failover listener.
+FD_FAILOVER_TUNNEL_PORT=18010
+# `failover promote` runs under timeout -s KILL after this many seconds (a killed promote = unknown outcome).
+FD_PROMOTE_TIMEOUT=120
 
 # --- PRIMARY_CLIENT=agave
 # agave-validator binary (the one that runs; its solana-keygen is used for pubkeys).

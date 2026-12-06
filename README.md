@@ -182,6 +182,16 @@ Frankendancer; tested with FireBAM v26.10.8 on Ubuntu 26.04.
 - ods talks to it with `firedancer get-identity / set-identity / wait` using your config file; it
   does not care how you run it (systemd, script, ...). The vote history is handed over with
   `set-identity --vote-history-file`.
+- **Native handoff (`FD_NATIVE_FAILOVER=1`, Firedancer v26.11+ on both nodes, recommended):** the
+  switch itself is Firedancer's coordinated failover instead of two `set-identity` calls. The node
+  that takes the identity runs `firedancer failover promote`; the two validators authenticate each
+  other with the identity key, the old holder steps down at a safe point and sends its final vote
+  history, the new one adopts it and votes. ods reaches the other node's failover listener through
+  an SSH port forward, so port 8010 stays closed on both nodes. Needs `[failover] enabled = true`
+  and `boot_to_standby = false` in your TOML (`ods doctor` checks both). Every ods check before and
+  after the switch stays the same. Measured on mainnet (v26.11.2, Buenos Aires <-> Stockholm,
+  ~240 ms RTT): **~0.16 s** from the holder stepping down to the taker's promotion, with no voted slot lost,
+  vs ~4 s with `set-identity` (most of that is the CLI's start-up time, ~0.6 s per call).
 
 **Standby (rented):** chosen and verified automatically: enough threads and RAM for the client
 (Firedancer: ≥ 48 threads, ≥ 240 GiB; Agave: ≥ 360 GiB by default, `STANDBY_MIN_RAM_GIB`), the CPU

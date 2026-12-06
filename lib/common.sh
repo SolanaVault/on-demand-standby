@@ -23,6 +23,11 @@ ods_load_config(){
   case "$PRIMARY_CLIENT" in firedancer|agave) ;; *) echo "PRIMARY_CLIENT must be firedancer or agave" >&2; exit 2;; esac
   STANDBY_CLIENT=${STANDBY_CLIENT:-$PRIMARY_CLIENT}   # an Agave primary gets an Agave standby unless set
   case "$STANDBY_CLIENT" in firedancer|agave) ;; *) echo "STANDBY_CLIENT must be firedancer or agave" >&2; exit 2;; esac
+  # Firedancer's own coordinated handoff (`firedancer failover promote`) instead of set-identity
+  FD_NATIVE_FAILOVER=${FD_NATIVE_FAILOVER:-0}; FD_FAILOVER_TUNNEL_PORT=${FD_FAILOVER_TUNNEL_PORT:-18010}; FD_PROMOTE_TIMEOUT=${FD_PROMOTE_TIMEOUT:-120}
+  case "$FD_NATIVE_FAILOVER" in 0|1) ;; *) echo "FD_NATIVE_FAILOVER must be 0 or 1" >&2; exit 2;; esac
+  if [ "$FD_NATIVE_FAILOVER" = 1 ] && { [ "$PRIMARY_CLIENT" != firedancer ] || [ "$STANDBY_CLIENT" != firedancer ]; }; then
+    echo "FD_NATIVE_FAILOVER=1 needs Firedancer on both nodes (PRIMARY_CLIENT=firedancer, STANDBY_CLIENT=firedancer)" >&2; exit 2; fi
   if [ -z "${CANDIDATES_FILE:-}" ]; then
     if [ "$STANDBY_CLIENT" = agave ]; then CANDIDATES_FILE=/etc/ods/candidates-agave.conf; else CANDIDATES_FILE=/etc/ods/candidates.conf; fi; fi
   SSH_KEY=${SSH_KEY:-/root/.ssh/id_ed25519_ods}
@@ -36,7 +41,7 @@ ods_load_config(){
   STANDBY_CONFIGURE_STAGES=${STANDBY_CONFIGURE_STAGES:-hugetlbfs sysctl irq-affinity irq-balance kworkers cpuset console snapshots}
   mkdir -p "$ODS_STATE_DIR"; chmod 700 "$ODS_STATE_DIR"
   [[ "$STAKED_PUBKEY" =~ ^[1-9A-HJ-NP-Za-km-z]{32,44}$ ]] || { echo "STAKED_PUBKEY is not a base58 pubkey" >&2; exit 2; }
-  [[ "$SWAP_MAX_LAG" =~ ^[0-9]+$ && "$DELIVERY_MAX_S" =~ ^[0-9]+$ && "$CATCHUP_MAX_S" =~ ^[0-9]+$ ]] || { echo "numeric settings must be integers" >&2; exit 2; }
+  [[ "$SWAP_MAX_LAG" =~ ^[0-9]+$ && "$DELIVERY_MAX_S" =~ ^[0-9]+$ && "$CATCHUP_MAX_S" =~ ^[0-9]+$ && "$FD_FAILOVER_TUNNEL_PORT" =~ ^[0-9]+$ && "$FD_PROMOTE_TIMEOUT" =~ ^[0-9]+$ ]] || { echo "numeric settings must be integers" >&2; exit 2; }
   # shellcheck source=primary-firedancer.sh
   . "$ODS_ROOT/lib/primary-$PRIMARY_CLIENT.sh"
   p_load_config        # primary adapter: validates its settings, sets P_* (+ STANDBY_FD_* for a Firedancer primary)
@@ -73,8 +78,13 @@ base = p.get('base', '/home/{user}/.firedancer/{name}').replace('{name}', name).
 vh = p.get('vote_history', base).replace('{name}', name).replace('{user}', user)
 log = c.get('log', {}).get('path', '').replace('{name}', name).replace('{user}', user) or base + '/firedancer.log'
 port = c.get('tiles', {}).get('metric', {}).get('prometheus_listen_port', 7999)
+fo = c.get('failover', {})   # Firedancer >= v26.11 defaults: enabled, 0.0.0.0:8010
 for k, v in dict(NAME=name, USER=user, BASE=base, VH_DIR=vh, LOG=log,
-                 JUNK_KEY=p.get('identity_key', ''), METRICS_PORT=port).items():
+                 JUNK_KEY=p.get('identity_key', ''), METRICS_PORT=port,
+                 FAILOVER_ENABLED=str(fo.get('enabled', True)).lower(),
+                 FAILOVER_BOOT_TO_STANDBY=str(fo.get('boot_to_standby', False)).lower(),
+                 FAILOVER_LISTEN=fo.get('listen_address', '0.0.0.0'),
+                 FAILOVER_PORT=fo.get('listen_port', 8010)).items():
     print(f'{pre}_{k}={shlex.quote(str(v))}')
 PY
 }
@@ -86,6 +96,11 @@ primary_ip(){ ip -o route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="src"){p
 # Providers reuse IP addresses, so host keys are pinned PER SERVER (provider+id from the state
 # file), never per IP: the first login to a newly delivered server records its key, every later
 # login to that same server must match it.
+# the same, with an SSH port forward (-L/-R/-N ...) and its own connection (never the mux master):
+# the forward must exist before the remote command runs, else ssh exits 255 and nothing ran
+sshs_fwd(){ local h=$1; shift; local opts=(); while [[ "${1:-}" == -* ]]; do opts+=("$1"); [[ "$1" == -[LR] ]] && { opts+=("$2"); shift; }; shift; done
+  ssh -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes \
+  -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$(known_hosts_for "$h")" "${opts[@]}" "root@$h" "$@" </dev/null; }
 known_hosts_for(){ local h=$1
   if [ -s "$ODS_STATE" ] && [ "$(state_get ip)" = "$h" ]; then echo "$ODS_STATE_DIR/known_hosts.$(state_get provider)-$(state_get id)"
   else echo "$ODS_KNOWN_HOSTS"; fi; }
@@ -131,7 +146,12 @@ B58='[1-9A-HJ-NP-Za-km-z]{32,44}'
 _last_pubkey(){ local out rc; out=$("$@"); rc=$?; ((rc==0)) || return 0; out=$(printf '%s\n' "$out" | tail -1 | tr -d '[:space:]'); [[ "$out" =~ ^$B58$ ]] && echo "$out"; return 0; }
 # Firedancer's CLI sandbox refuses unknown open fds ("unexpected file descriptor 9"): never let it
 # inherit our lock (fd 9). Every local client invocation closes fd 9 and 3.
-SETID_TIMEOUT=${SETID_TIMEOUT:-60}   # every set-identity runs under timeout -s KILL (no late, in-flight switches)
+SETID_TIMEOUT=${SETID_TIMEOUT:-60}
+native_failover(){ [ "$FD_NATIVE_FAILOVER" = 1 ]; }
+# "listen_address:port" an SSH forward on that node must target to reach its failover listener
+fd_failover_target(){ local a=$1; [ "$a" = 0.0.0.0 ] && a=127.0.0.1; echo "$a:$2"; }
+# shell snippet: epoch seconds (with ns) of the LAST line of Firedancer log $1 containing text $2
+fd_log_ts_sh(){ echo "tac $(printf %q "$1") 2>/dev/null | grep -m1 -F -- $(printf %q "$2") | awk '{print \$2\" \"\$3\" \"\$4}' | { read -r l && [ -n \"\$l\" ] && date -d \"\$l\" +%s.%N; }"; }   # every set-identity runs under timeout -s KILL (no late, in-flight switches)
 
 # lag = public cluster slot - local slot. 999999 = unknown (fails every check).
 lag_of(){ local mine=$1 c

@@ -21,6 +21,9 @@
 #    then the new voter switches with that history. Every switch is verified afterwards.
 #  - the staked keypair lives on the standby only in tmpfs, only between push and hand-back, and
 #    is shredded on every exit path that did not leave the standby voting.
+#  - FD_NATIVE_FAILOVER=1 (Firedancer on both nodes): the switch itself is Firedancer's coordinated
+#    handoff (`firedancer failover promote` on the node that takes the identity, through an SSH port
+#    forward); every check before and after it is the same as for the set-identity switch.
 set -uo pipefail
 # shellcheck source=../lib/common.sh
 . "$(dirname "$(readlink -f "$0")")/../lib/common.sh"
@@ -182,31 +185,9 @@ precheck(){
   ok "both caught up (primary lag $pl, standby lag $sl, apart $d)"
 }
 
-# ================================================================== primary -> standby
-to_standby(){
-  say "SWAP primary -> standby $HOST (dry-run=$DRY)"
-  precheck
-  [ "$(stable p_state)" = staked ] || refuse "primary is not staked ($(p_id))"
-  p_start_ok || refuse "this primary's validator was not started with its junk identity: a restart during maintenance would vote again (see README)"
-  [ "$(stable s_state)" = junk ] || refuse "standby is not positively on its junk key ($(s_id "$HOST" </dev/null))"
-  standby_firewall_ok || refuse "standby firewall not active - will not send the staked key"
-  [ "$(keypub_local "$PRIMARY_STAKED_KEY")" = "$STAKED_PUBKEY" ] || refuse "primary staked key file does not match STAKED_PUBKEY"
-  ok "primary=staked, standby=junk, standby firewall active"
-  confirm "move the STAKED identity to $HOST now (key copy, primary -> junk, standby -> staked)?"
-  ((DRY)) && { echo "  DRY-RUN: push key to $S_STAKED_KEY, wait for a safe window ($PRIMARY_CLIENT), primary -> junk, copy fresh $(p_vh_file), standby -> staked"; return 0; }
-
-  say "1/5 push staked key to standby tmpfs ($S_STAKED_KEY)"
-  # until committed: on any exit shred the key copy - unless the standby reports staked (it then
-  # needs the key file for a restart-free hand-back/restore; changed() has alerted the state)
-  trap '[ "$(stable s_state)" = staked ] || s_shred_key >/dev/null 2>&1; [ "$(stable s_state)" = junk ] && sb "$(s_unprepare_cmd)" >/dev/null 2>&1' EXIT
-  push_key || { s_shred_key; refuse "key push/verify failed (or /run not tmpfs / swap active)"; }
-  # Agave standby: staked key as authorized voter now, while it runs its junk identity (cannot vote)
-  sb "$(s_prepare_cmd)" || { s_shred_key; refuse "standby cannot load the staked key as authorized voter"; }
-  ok "standby has the staked key"
-
-  say "2/5 primary: wait for a safe window"
-  p_wait || refuse "no safe window ($PRIMARY_CLIENT wait failed)"
-
+# classic switch (any client pair): old voter -> junk, its fresh vote history is copied, new voter
+# -> staked with that history (set-identity on both nodes; ~4 s gap, mostly CLI start-up time)
+classic_to_standby(){
   say "3/5 primary: switch to junk (voting stops)"
   # everything read for the switch is read BEFORE voting stops (none of it changes in between)
   local t0 t spid dst snap fp; spid=$(s_pid); dst=$(s_vh_incoming); type p_log_cache >/dev/null 2>&1 && p_log_cache
@@ -237,29 +218,9 @@ $(s_setid_cmd --vote-history-file "$dst" "$S_STAKED_KEY")" < "$snap"; local src=
   fi
   trap - EXIT INT TERM HUP PIPE   # committed: the standby votes and keeps the key (tmpfs) until hand-back
   echo "  voting gap ~$(python3 -c "import time,sys;print('%.1f s'%(time.time()-float(sys.argv[1])))" "$t0")"
-  ok "standby runs $STAKED_PUBKEY"
-  votor_gap to-standby
-  for i in $(seq 1 $((VERIFY/10))); do sleep 10; echo "  t+$((i*10))s standby=$(stable s_state) $(s_status_extra "$HOST") vote=[$(vote_state)]"; done
-  votes_advancing || { alert "standby $HOST runs the staked identity but its votes are NOT observed on chain - do NOT take the primary down; check: ods-swap status $HOST"; exit $EX_CHANGED; }
-  ok "votes from the standby observed on chain"
 }
 
-# ================================================================== standby -> primary
-to_primary(){
-  say "SWAP standby $HOST -> primary (dry-run=$DRY)"
-  precheck
-  [ "$(stable s_state)" = staked ] || refuse "standby is not staked ($(s_id "$HOST" </dev/null))"
-  [ "$(stable p_state)" = junk ] || refuse "primary is not positively on its junk key ($(p_id))"
-  [ "$(keypub_local "$PRIMARY_STAKED_KEY")" = "$STAKED_PUBKEY" ] || refuse "primary staked key file missing/mismatch"
-  ok "standby=staked, primary=junk"
-  confirm "move the STAKED identity back to this primary now (standby -> junk, primary -> staked)?"
-  ((DRY)) && { echo "  DRY-RUN: wait for a safe window on the standby ($STANDBY_CLIENT), standby -> junk, copy fresh $(s_vh_file) to $(p_vh_incoming), primary -> staked, shred standby key"; return 0; }
-  # Agave: staked key as authorized voter now, while this primary runs its junk identity (cannot vote)
-  p_prepare_staked || refuse "primary cannot load the staked key as authorized voter"
-
-  say "1/4 standby: wait for a safe window"
-  sb "$(s_wait_cmd)" || refuse "no safe window on the standby ($STANDBY_CLIENT wait failed)"
-
+classic_to_primary(){
   say "2/4 standby: switch to junk (voting stops)"
   # everything read for the switch is read BEFORE voting stops (none of it changes in between);
   # the standby clock is read 1 s early: the freshness checks only get 1 s more lenient
@@ -294,6 +255,125 @@ to_primary(){
   fi
   trap - INT TERM HUP PIPE
   echo "  voting gap ~$(python3 -c "import time,sys;print('%.1f s'%(time.time()-float(sys.argv[1])))" "$t0")"
+}
+
+# native switch (FD_NATIVE_FAILOVER=1, Firedancer on both nodes): the node that takes the identity
+# runs `firedancer failover promote`; the two validators hand it over between themselves over TLS
+# (each proves it holds the identity key): the holder finishes any leader slot, steps down to a
+# random junk key and sends its final vote history, the taker adopts it and starts voting.
+# Firedancer enforces "at most one signer" and the fresh vote history (invariants 3 and 5). The
+# connection runs through an SSH port forward, so the failover port is never opened on either node.
+# promote exits 0 done | 2 refused, nothing changed | 3 outcome unknown | 4 nobody runs the identity.
+native_result(){  # $1 = promote exit code, $2 = taker state fn, $3 = holder state fn, $4 = taker name
+  local rc=$1 tst hst
+  case $rc in
+    0) ;;
+    2) refuse "native handoff refused by Firedancer (see its result above)" ;;
+    3) changed "native handoff outcome unknown (promote exit 3): Firedancer may still complete it - NOT acting automatically" ;;
+    4) changed "native handoff left NOBODY running the identity (promote exit 4) - read both logs; Firedancer: 'failover takeover' on the node that last ran it" ;;
+    *) changed "native handoff: promote exited $rc (killed/timeout/SSH) - it may still complete - NOT acting automatically" ;;
+  esac
+  tst=$(stable "$2"); [ "$tst" = staked ] || changed "native handoff reported success, but the $4 is $tst"
+  # the old holder now runs a random junk key ("other"): positively not staked is what counts here
+  hst=$(stable "$3"); case $hst in staked|unknown) changed "native handoff: the old holder is $hst after the handoff";; esac
+}
+# gap = holder's "switching the identity from <staked>" -> taker's "promotion success", from both
+# validators' logs (NTP-synced clocks); informational only
+native_gap(){ local a=$1 b=$2
+  [[ "$a" =~ ^[0-9]+\.[0-9]+$ && "$b" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "  voting gap: not measurable from the logs"; return 0; }
+  echo "  voting gap ~$(python3 -c "import sys;print('%.2f s'%(float(sys.argv[2])-float(sys.argv[1])))" "$a" "$b") (holder stepped down -> taker promoted, from both logs)"; }
+
+native_to_standby(){
+  say "3/5 native handoff: the standby takes the identity from this primary (firedancer failover promote)"
+  trap '' INT HUP TERM PIPE   # critical section: Firedancer finishes or refuses, we never stop halfway
+  # the standby dials 127.0.0.1:FD_FAILOVER_TUNNEL_PORT on its side = this primary's failover listener
+  local rc t0; t0=$(date +%s.%N)
+  sshs_fwd "$HOST" -R "127.0.0.1:$FD_FAILOVER_TUNNEL_PORT:$(p_failover_target)" "$(s_promote_cmd "$S_STAKED_KEY" "$FD_FAILOVER_TUNNEL_PORT")"; rc=$?
+  echo "  promote exited $rc after $(python3 -c "import time,sys;print('%.1f s'%(time.time()-float(sys.argv[1])))" "$t0")"
+  native_result "$rc" s_state p_state standby
+  trap - INT HUP TERM PIPE
+  native_gap "$(p_log_ts "failover: switching the identity from \`$STAKED_PUBKEY\`")" "$(sb "$(s_log_ts_cmd "promotion success (identity now ")")"
+  say "4/5 primary: back to its own junk key (it runs a random one after the handoff)"
+  # not in the gap: the standby votes; this only makes the primary's identity known again (junk)
+  p_setid "$P_JUNK_KEY" >/dev/null 2>&1
+  if [ "$(stable p_state)" = junk ]; then ok "primary on its junk key ($P_JUNK_PUB)"
+  else alert "primary runs $(p_id) after the handoff (not staked), but not its junk key $P_JUNK_PUB: switch it ($(p_setid_hint "$P_JUNK_KEY")) before the next swap"; fi
+}
+
+native_to_primary(){
+  say "2/4 native handoff: this primary takes the identity from the standby (firedancer failover promote)"
+  # local forward 127.0.0.1:FD_FAILOVER_TUNNEL_PORT -> the standby's failover listener
+  local tun rc t0 i
+  sshs_fwd "$HOST" -N -L "127.0.0.1:$FD_FAILOVER_TUNNEL_PORT:$(s_failover_target)" & tun=$!
+  for ((i=0; i<50; i++)); do (exec 3<>"/dev/tcp/127.0.0.1/$FD_FAILOVER_TUNNEL_PORT") 2>/dev/null && break; kill -0 "$tun" 2>/dev/null || break; sleep 0.2; done
+  ((i<50)) && kill -0 "$tun" 2>/dev/null || { kill "$tun" 2>/dev/null; refuse "SSH port forward to the standby's failover listener did not come up"; }
+  trap '' INT HUP TERM PIPE   # critical section: Firedancer finishes or refuses, we never stop halfway
+  t0=$(date +%s.%N)
+  p_promote "$FD_FAILOVER_TUNNEL_PORT"; rc=$?
+  echo "  promote exited $rc after $(python3 -c "import time,sys;print('%.1f s'%(time.time()-float(sys.argv[1])))" "$t0")"
+  kill "$tun" 2>/dev/null; wait "$tun" 2>/dev/null
+  native_result "$rc" p_state s_state primary
+  trap - INT HUP TERM PIPE
+  native_gap "$(sb "$(s_log_ts_cmd "failover: switching the identity from \`$STAKED_PUBKEY\`")")" "$(p_log_ts "promotion success (identity now ")"
+  say "3/4 standby: back to its own junk key (it runs a random one after the handoff)"
+  s_setid "$S_JUNK_KEY" >/dev/null 2>&1
+  if [ "$(stable s_state)" = junk ]; then ok "standby on its junk key"
+  else alert "standby $HOST runs $(s_id "$HOST" </dev/null) after the handoff (not staked), but not its junk key"; fi
+  say "4/4 standby: shred the key copy"
+}
+
+# ================================================================== primary -> standby
+to_standby(){
+  say "SWAP primary -> standby $HOST (dry-run=$DRY)"
+  precheck
+  [ "$(stable p_state)" = staked ] || refuse "primary is not staked ($(p_id))"
+  p_start_ok || refuse "this primary's validator was not started with its junk identity: a restart during maintenance would vote again (see README)"
+  [ "$(stable s_state)" = junk ] || refuse "standby is not positively on its junk key ($(s_id "$HOST" </dev/null))"
+  standby_firewall_ok || refuse "standby firewall not active - will not send the staked key"
+  [ "$(keypub_local "$PRIMARY_STAKED_KEY")" = "$STAKED_PUBKEY" ] || refuse "primary staked key file does not match STAKED_PUBKEY"
+  ok "primary=staked, standby=junk, standby firewall active"
+  confirm "move the STAKED identity to $HOST now (key copy, primary -> junk, standby -> staked)?"
+  if native_failover; then ((DRY)) && { echo "  DRY-RUN: push key to $S_STAKED_KEY, wait for a safe window (firedancer), standby: firedancer failover promote via SSH forward 127.0.0.1:$FD_FAILOVER_TUNNEL_PORT -> $(p_failover_target), primary -> its junk key"; return 0; }
+  else ((DRY)) && { echo "  DRY-RUN: push key to $S_STAKED_KEY, wait for a safe window ($PRIMARY_CLIENT), primary -> junk, copy fresh $(p_vh_file), standby -> staked"; return 0; }; fi
+
+  say "1/5 push staked key to standby tmpfs ($S_STAKED_KEY)"
+  # until committed: on any exit shred the key copy - unless the standby reports staked (it then
+  # needs the key file for a restart-free hand-back/restore; changed() has alerted the state)
+  trap '[ "$(stable s_state)" = staked ] || s_shred_key >/dev/null 2>&1; [ "$(stable s_state)" = junk ] && sb "$(s_unprepare_cmd)" >/dev/null 2>&1' EXIT
+  push_key || { s_shred_key; refuse "key push/verify failed (or /run not tmpfs / swap active)"; }
+  # Agave standby: staked key as authorized voter now, while it runs its junk identity (cannot vote)
+  sb "$(s_prepare_cmd)" || { s_shred_key; refuse "standby cannot load the staked key as authorized voter"; }
+  ok "standby has the staked key"
+
+  say "2/5 primary: wait for a safe window"
+  p_wait || refuse "no safe window ($PRIMARY_CLIENT wait failed)"
+
+  if native_failover; then native_to_standby; else classic_to_standby; fi
+  ok "standby runs $STAKED_PUBKEY"
+  votor_gap to-standby
+  for i in $(seq 1 $((VERIFY/10))); do sleep 10; echo "  t+$((i*10))s standby=$(stable s_state) $(s_status_extra "$HOST") vote=[$(vote_state)]"; done
+  votes_advancing || { alert "standby $HOST runs the staked identity but its votes are NOT observed on chain - do NOT take the primary down; check: ods-swap status $HOST"; exit $EX_CHANGED; }
+  ok "votes from the standby observed on chain"
+}
+
+# ================================================================== standby -> primary
+to_primary(){
+  say "SWAP standby $HOST -> primary (dry-run=$DRY)"
+  precheck
+  [ "$(stable s_state)" = staked ] || refuse "standby is not staked ($(s_id "$HOST" </dev/null))"
+  [ "$(stable p_state)" = junk ] || refuse "primary is not positively on its junk key ($(p_id))"
+  [ "$(keypub_local "$PRIMARY_STAKED_KEY")" = "$STAKED_PUBKEY" ] || refuse "primary staked key file missing/mismatch"
+  ok "standby=staked, primary=junk"
+  confirm "move the STAKED identity back to this primary now (standby -> junk, primary -> staked)?"
+  if native_failover; then ((DRY)) && { echo "  DRY-RUN: wait for a safe window on the standby (firedancer), this primary: firedancer failover promote via SSH forward 127.0.0.1:$FD_FAILOVER_TUNNEL_PORT -> standby $(s_failover_target), standby -> its junk key, shred standby key"; return 0; }
+  else ((DRY)) && { echo "  DRY-RUN: wait for a safe window on the standby ($STANDBY_CLIENT), standby -> junk, copy fresh $(s_vh_file) to $(p_vh_incoming), primary -> staked, shred standby key"; return 0; }; fi
+  # Agave: staked key as authorized voter now, while this primary runs its junk identity (cannot vote)
+  p_prepare_staked || refuse "primary cannot load the staked key as authorized voter"
+
+  say "1/4 standby: wait for a safe window"
+  sb "$(s_wait_cmd)" || refuse "no safe window on the standby ($STANDBY_CLIENT wait failed)"
+
+  if native_failover; then native_to_primary; else classic_to_primary; fi
   votor_gap to-primary
   s_shred_key && ok "standby key shredded (verified)"
   [ "$(stable s_state)" = junk ] && sb "$(s_unprepare_cmd)" >/dev/null 2>&1 && ok "staked key no longer an authorized voter on the standby"

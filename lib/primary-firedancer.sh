@@ -26,6 +26,11 @@
 #   p_status_extra         extra fields for status lines
 #   p_doctor               client-specific doctor checks (uses chk from bin/ods)
 #   p_setid_hint KEY       manual command that switches the primary to KEY (for alert texts)
+#   (FD_NATIVE_FAILOVER=1 only, Firedancer on both nodes)
+#   p_promote PORT         take the staked identity from the node behind 127.0.0.1:PORT (an SSH
+#                          forward) with `firedancer failover promote`; its exit code passed through
+#   p_failover_target      "address:port" of this primary's failover listener, for an SSH forward
+#   p_log_ts TEXT          epoch time of the last line of the validator log containing TEXT
 
 p_load_config(){
   : "${PRIMARY_FD_CONFIG:?set PRIMARY_FD_CONFIG in $ODS_CONF}" "${FD_BIN:?set FD_BIN in $ODS_CONF}"
@@ -68,6 +73,12 @@ p_wait(){ (cd /tmp && timeout 900 "$FD_BIN" wait --config "$PRIMARY_FD_CONFIG" 9
 p_start_ok(){ return 0; }
 p_preflight(){ return 0; }   # Firedancer starts with [paths] identity_key = P_JUNK_KEY by construction
 p_status_extra(){ echo "rank=$(p_metric votor_rank) bam_healthy=$(p_metric bam_healthy)"; }
+p_promote(){ (cd /tmp && timeout -s KILL "$FD_PROMOTE_TIMEOUT" "$FD_BIN" failover promote "$PRIMARY_STAKED_KEY" \
+  --address 127.0.0.1 --port "$1" --yes --config "$PRIMARY_FD_CONFIG" 9>&- 3<&-); }
+p_failover_target(){ fd_failover_target "$P_FAILOVER_LISTEN" "$P_FAILOVER_PORT"; }
+p_log_ts(){ bash -c "$(fd_log_ts_sh "$P_LOG" "$1")"; }
+# the bare subcommand exits 1 with its usage line (captured first: ods runs with pipefail)
+fd_has_failover(){ local o; o=$(cd /tmp && "$FD_BIN" failover 9>&- 3<&- 2>&1); grep -q 'failover <promote|takeover>' <<<"$o"; }
 p_setid_hint(){ echo "$FD_BIN set-identity --config $PRIMARY_FD_CONFIG $1"; }
 
 p_doctor(){
@@ -82,4 +93,13 @@ p_doctor(){
   chk "metrics endpoint answers (port $P_METRICS_PORT)" metrics_ok
   chk "vote history dir exists ($P_VH_DIR)" test -d "$P_VH_DIR"
   chk "log file readable ($P_LOG)" test -r "$P_LOG"
+  if native_failover; then
+    chk "FD_NATIVE_FAILOVER=1: Firedancer supports \`failover promote\` (v26.11+)" fd_has_failover
+    chk "FD_NATIVE_FAILOVER=1: [failover] enabled = true in $PRIMARY_FD_CONFIG" test "$P_FAILOVER_ENABLED" = true
+    chk "FD_NATIVE_FAILOVER=1: [failover] boot_to_standby = false (ods boots on [paths] identity_key = junk)" test "$P_FAILOVER_BOOT_TO_STANDBY" = false
+    echo "  info failover listener $P_FAILOVER_LISTEN:$P_FAILOVER_PORT (ods reaches it through SSH; 127.0.0.1 is enough, keep it closed in your firewall)"
+  elif [ "$P_FAILOVER_ENABLED" = true ] && fd_has_failover; then
+    echo "  WARN [failover] is enabled in $PRIMARY_FD_CONFIG but FD_NATIVE_FAILOVER=0: ods-swap uses set-identity, which"
+    echo "       Firedancer discourages between failover-enabled validators. Set FD_NATIVE_FAILOVER=1 (recommended) or [failover] enabled = false"
+  fi
 }
