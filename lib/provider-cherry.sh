@@ -1,7 +1,9 @@
 # shellcheck shell=bash
 # Cherry Servers provider (https://api.cherryservers.com/doc/). Hourly billing, standard plans only.
 # Interface (every provider implements these):
-#   <p>_enabled                         0 if configured
+#   <p>_enabled                         0 if configured (token present, or sealed with svi)
+#   <p>_unlocked                        0 if the token is readable now (unsealed)
+#   <p>_secret / <p>_token_file         svi secret name / file the token is read from
 #   <p>_stock                           lines "provider plan region price_per_hour" for in-stock candidates
 #   <p>_create PLAN REGION HOSTNAME     prints the new server id ("" on failure)
 #   <p>_state ID                        prints "ready IP" | "wait" | "gone"
@@ -10,9 +12,13 @@
 
 CH_API=https://api.cherryservers.com/v1
 # the token goes to curl through a pipe (-H @-), never on its command line (visible in /proc)
-ch(){ printf 'Authorization: Bearer %s\n' "$(tr -d '\n\r ' <"$CHERRY_TOKEN_FILE")" | curl -s -m 60 -H @- -H 'Content-Type: application/json' "$@"; }
+ch(){ [ -s "$CHERRY_TOKEN_FILE" ] || { echo "cherry: API token sealed (svi unseal $CHERRY_SECRET)" >&2; return 1; }
+  printf 'Authorization: Bearer %s\n' "$(tr -d '\n\r ' <"$CHERRY_TOKEN_FILE")" | curl -s -m 60 -H @- -H 'Content-Type: application/json' "$@"; }
 
-cherry_enabled(){ [ -s "${CHERRY_TOKEN_FILE:-/nonexistent}" ] && [ -n "${CHERRY_PROJECT_ID:-}" ]; }
+cherry_enabled(){ [ -n "${CHERRY_PROJECT_ID:-}" ] && { [ -s "$CHERRY_TOKEN_FILE" ] || svi is-sealed "$CHERRY_SECRET"; }; }
+cherry_unlocked(){ [ -s "$CHERRY_TOKEN_FILE" ]; }
+cherry_secret(){ echo "$CHERRY_SECRET"; }
+cherry_token_file(){ echo "$CHERRY_TOKEN_FILE"; }
 
 # Register $SSH_KEY.pub with Cherry if it is not there yet; prints the key id.
 cherry_sshkey_id(){

@@ -198,9 +198,13 @@ down(){
   valid_ip "$ip" && ssh-keygen -q -R "$ip" -f "$ODS_KNOWN_HOSTS" >/dev/null 2>&1
   rm -f "$ODS_STATE_DIR/known_hosts.$prov-$id"
   say "ran $(( ($(date +%s)-$(state_get created))/60 )) min"; rm -f "$ODS_STATE"
+  wipe_tokens
 }
 
-list_tagged(){ local p rc=0; for p in $PROVIDERS; do "${p}_enabled" || continue; "${p}_list_tagged" || rc=1; done; return $rc; }
+# providers whose token is sealed are skipped (noted on stderr): normal between maintenance windows
+list_tagged(){ local p rc=0; for p in $PROVIDERS; do "${p}_enabled" || continue
+  "${p}_unlocked" || { echo "$p: token sealed with svi, not listed" >&2; continue; }
+  "${p}_list_tagged" || rc=1; done; return $rc; }
 
 both_staked_check(){ local ip; ip=$(state_get ip)
   [ -s "$ODS_STATE" ] && valid_ip "$ip" && [ "$(p_id)" = "$STAKED_PUBKEY" ] && [ "$(standby_state "$ip")" = staked ] || return 0
@@ -312,21 +316,26 @@ qualify(){
   say "QUALIFIED $prov $plan $region (cold restart to caught up: ${cold}s; $hw)"
 }
 qualify_queue(){
-  local max=${MAX_N:-99} n=0 done_plans prov plan region price
+  local max=${MAX_N:-99} n=0 done_plans prov plan region price p
+  # the daily timer: renting needs the provider token; while it is sealed, qualifying waits
+  for p in $PROVIDERS; do "${p}_enabled" && ! "${p}_unlocked" && { say "qualify-queue skipped: $p API token is sealed (svi)"; return 0; }; done
   done_plans=" $(awk '$4=="yes"||$4=="off"{print $1":"$2}' "$CANDIDATES_FILE" | sort -u | tr '\n' ' ') "
   while read -r prov plan region price <&3; do
     case "$done_plans" in *" $prov:$plan "*) continue;; esac
     ((n>=max)) && break
     say "=== qualify $prov $plan $region ($price/h)"
-    ( qualify "$prov" "$plan" "$region" ) </dev/null; say "=== rc=$?"
+    ( ODS_WIPE_TOKENS=0 qualify "$prov" "$plan" "$region" ) </dev/null; say "=== rc=$?"   # tokens stay for the next one
     done_plans="$done_plans$prov:$plan "; n=$((n+1))
   done 3< <(ANY=1 stock_lines)
+  [ -s "$ODS_STATE" ] || wipe_tokens
 }
 
 # ------------------------------------------------------------------ watchdog
 watchdog(){
   local now prov id ip created age st tagged; now=$(date +%s)
-  tagged=$(list_tagged) || alert "watchdog: provider listing failed - cannot see standbys"
+  if [ -s "$ODS_STATE" ] && ! "$(state_get provider)_unlocked"; then
+    alert "watchdog: a standby is recorded ($(state_get provider) $(state_get id)) but its API token is sealed - cannot check or delete it: sudo svi unseal $("$(state_get provider)_secret")"; fi
+  tagged=$(list_tagged 2>/dev/null) || alert "watchdog: provider listing failed - cannot see standbys"
   if [ -s "$ODS_STATE" ] && valid_ip "$(state_get ip)" && [ "$(p_id)" != "$STAKED_PUBKEY" ] && [ "$(standby_state "$(state_get ip)")" != staked ]; then
     alert "watchdog: NEITHER the primary nor standby $(state_get ip) reports the staked identity"; fi
   both_staked_check
@@ -362,6 +371,10 @@ doctor(){
   not_staked(){ [ "$(keypub_local "$1")" != "$STAKED_PUBKEY" ]; }
   staked_ok(){ [ "$(stat -c '%U %a' "$1")" = 'root 600' ] && [ "$(keypub_local "$1")" = "$STAKED_PUBKEY" ]; }
   echo "config: $ODS_CONF (primary client: $PRIMARY_CLIENT, standby client: $STANDBY_CLIENT)"
+  chk "svi installed ($(svi version 2>/dev/null))" command -v svi
+  if on_ram "$PRIMARY_STAKED_KEY"; then echo "  ok   staked key is held in RAM ($PRIMARY_STAKED_KEY), sealed on disk"
+  else echo "  FAIL staked key is plaintext on disk ($PRIMARY_STAKED_KEY): svi seal it (--remove-plaintext) and drop PRIMARY_STAKED_KEY from $ODS_CONF"; bad=1; fi
+  if [ ! -s "$PRIMARY_STAKED_KEY" ] && svi is-sealed identity; then echo "  hint the staked key is sealed: sudo svi unseal identity"; fi
   p_doctor
   primary_endpoints_check
   s_doctor
@@ -370,7 +383,12 @@ doctor(){
   chk "public RPC reachable" cluster_slot
   chk "this primary's public IP detectable" valid_ip "$(primary_ip)"
   for p in $PROVIDERS; do
-    if "${p}_enabled"; then chk "$p API configured and answering" "${p}_list_tagged"; else echo "  --   $p not configured"; fi
+    if ! "${p}_enabled"; then echo "  --   $p not configured"
+    elif ! "${p}_unlocked"; then echo "  ok   $p configured, API token sealed (unsealed only for maintenance)"
+    else
+      chk "$p API configured and answering" "${p}_list_tagged"
+      on_ram "$("${p}_token_file")" || { echo "  FAIL $p API token is plaintext on disk ($("${p}_token_file")): svi seal --secret $("${p}_secret") FILE --remove-plaintext, then drop the *_FILE line from $ODS_CONF"; bad=1; }
+    fi
   done
   [ -s "$ODS_STATE" ] && echo "  info a standby is recorded in $ODS_STATE: $(cat "$ODS_STATE")"
   echo "  info qualified candidates in stock now:"; stock_lines | sed 's/^/         /'
@@ -388,6 +406,11 @@ case "$CMD" in
   watchdog) [ -r "$ODS_CONF" ] || exit 0 ;;            # timer before configuration: nothing to do
 esac
 ods_load_config
+case "$CMD" in   # secrets this operation needs (svi asks once on a terminal; otherwise: stop with a hint)
+  failover|up) unseal_for_maintenance ;;
+  qualify) q=${1:-}; [ "$q" = --keep ] && q=${2:-}; unseal_for_maintenance "$q" ;;
+  down|failback|setup) [ -s "$ODS_STATE" ] && unseal_for_maintenance "$(state_get provider)" ;;
+esac
 case "$CMD" in
   up|down|failover|failback|qualify|qualify-queue|bundle|setup) ods_lock_or_exit ;;
   watchdog) exec 9>>"$ODS_STATE_DIR/lock"

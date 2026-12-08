@@ -18,6 +18,14 @@ ods_load_config(){
   [ -r "$ODS_CONF" ] || { echo "missing $ODS_CONF (see config/ods.conf.example)" >&2; exit 2; }
   # shellcheck disable=SC1090
   . "$ODS_CONF"
+  # svi (sealed-validator-identity) keeps the staked key and the provider API tokens encrypted on
+  # disk; they are in plaintext only in RAM, and the tokens only while a standby is rented.
+  command -v svi >/dev/null || { echo "ods needs svi (sealed-validator-identity): https://github.com/SolanaVault/sealed-validator-identity" >&2; exit 2; }
+  PRIMARY_STAKED_KEY=${PRIMARY_STAKED_KEY:-$(svi path identity)}
+  CHERRY_SECRET=${CHERRY_SECRET:-cherry-api-token}; VULTR_SECRET=${VULTR_SECRET:-vultr-api-key}
+  CHERRY_TOKEN_FILE=${CHERRY_TOKEN_FILE:-$(svi path "$CHERRY_SECRET")}
+  VULTR_KEY_FILE=${VULTR_KEY_FILE:-$(svi path "$VULTR_SECRET")}
+  ODS_WIPE_TOKENS=${ODS_WIPE_TOKENS:-1}
   : "${STAKED_PUBKEY:?set STAKED_PUBKEY in $ODS_CONF}" "${PRIMARY_STAKED_KEY:?}"
   PRIMARY_CLIENT=${PRIMARY_CLIENT:-firedancer}
   case "$PRIMARY_CLIENT" in firedancer|agave) ;; *) echo "PRIMARY_CLIENT must be firedancer or agave" >&2; exit 2;; esac
@@ -65,6 +73,31 @@ ods_lock_or_exit(){
 say(){ printf '[%s] %s\n' "$(date -u +%T)" "$*" | tee -a "$ODS_LOG" >&2; }
 alert(){ say "ALERT: $*"; $ALERT_CMD "ods: $*" >/dev/null 2>&1 || true; }
 die(){ say "ABORT: $*"; alert "aborted: $*"; exit 1; }
+
+# ------------------------------------------------------------------ secrets (svi)
+# is PATH (or, while it doesn't exist yet, its nearest existing parent) on tmpfs/ramfs?
+on_ram(){ local p=$1; while [ ! -e "$p" ] && [ "$p" != / ]; do p=$(dirname "$p"); done
+  case "$(findmnt -no FSTYPE --target "$p" 2>/dev/null | head -1)" in tmpfs|ramfs) return 0 ;; esac; return 1; }
+# NAME...: make sure these svi secrets are unsealed. On a terminal svi asks for the passphrase
+# (once for all of them); without one (timers, --yes in the background) this stops with the command.
+need_secrets(){ local n miss=()
+  for n in "$@"; do [ -s "$(svi path "$n")" ] || miss+=("$n"); done
+  [ ${#miss[@]} -eq 0 ] && return 0
+  if { : </dev/tty; } 2>/dev/null && [ -t 2 ]; then
+    say "unsealing with svi: ${miss[*]}"; svi unseal "${miss[@]}" </dev/tty >&2 || die "svi unseal failed"
+  else die "sealed with svi: ${miss[*]} - run first: sudo svi unseal ${miss[*]}"; fi; }
+# the staked key (if svi holds it) + the tokens of the given providers (default: all configured)
+unseal_for_maintenance(){ local names=() p
+  [ "$PRIMARY_STAKED_KEY" = "$(svi path identity)" ] && names+=(identity)
+  for p in ${1:-$PROVIDERS}; do "${p}_enabled" && ! "${p}_unlocked" && names+=("$("${p}_secret")"); done
+  [ ${#names[@]} -eq 0 ] || need_secrets "${names[@]}"; }
+# after the last standby is gone: wipe the provider tokens svi unsealed (ODS_WIPE_TOKENS=0 keeps them)
+wipe_tokens(){ local p n f names=()
+  [ "$ODS_WIPE_TOKENS" = 1 ] || return 0
+  for p in $PROVIDERS; do n=$("${p}_secret"); f=$(svi path "$n")
+    [ -e "$f" ] && [ "$f" = "$("${p}_token_file")" ] && svi is-sealed "$n" && names+=("$n"); done
+  [ ${#names[@]} -eq 0 ] && return 0
+  svi wipe "${names[@]}" >/dev/null && say "provider token(s) sealed again: ${names[*]} (wiped from RAM)"; }
 
 # Read a Firedancer TOML (python3 >= 3.11 for tomllib). Prints shell assignments with prefix $2:
 # <P>_NAME <P>_USER <P>_BASE <P>_VH_DIR <P>_LOG <P>_JUNK_KEY <P>_METRICS_PORT

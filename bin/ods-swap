@@ -330,6 +330,7 @@ to_standby(){
   p_start_ok || refuse "this primary's validator was not started with its junk identity: a restart during maintenance would vote again (see README)"
   [ "$(stable s_state)" = junk ] || refuse "standby is not positively on its junk key ($(s_id "$HOST" </dev/null))"
   standby_firewall_ok || refuse "standby firewall not active - will not send the staked key"
+  [ -s "$PRIMARY_STAKED_KEY" ] || refuse "staked key not available at $PRIMARY_STAKED_KEY (sealed? run: sudo svi unseal identity)"
   [ "$(keypub_local "$PRIMARY_STAKED_KEY")" = "$STAKED_PUBKEY" ] || refuse "primary staked key file does not match STAKED_PUBKEY"
   ok "primary=staked, standby=junk, standby firewall active"
   confirm "move the STAKED identity to $HOST now (key copy, primary -> junk, standby -> staked)?"
@@ -362,6 +363,7 @@ to_primary(){
   precheck
   [ "$(stable s_state)" = staked ] || refuse "standby is not staked ($(s_id "$HOST" </dev/null))"
   [ "$(stable p_state)" = junk ] || refuse "primary is not positively on its junk key ($(p_id))"
+  [ -s "$PRIMARY_STAKED_KEY" ] || refuse "staked key not available at $PRIMARY_STAKED_KEY (sealed? run: sudo svi unseal identity)"
   [ "$(keypub_local "$PRIMARY_STAKED_KEY")" = "$STAKED_PUBKEY" ] || refuse "primary staked key file missing/mismatch"
   ok "standby=staked, primary=junk"
   confirm "move the STAKED identity back to this primary now (standby -> junk, primary -> staked)?"

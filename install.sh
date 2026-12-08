@@ -6,6 +6,7 @@ set -euo pipefail
 SRC=$(cd "$(dirname "$0")" && pwd)
 command -v python3 >/dev/null && python3 -c 'import tomllib' || { echo "need python3 >= 3.11"; exit 1; }
 for b in curl ssh ssh-keygen tar sha256sum; do command -v $b >/dev/null || { echo "missing $b"; exit 1; }; done
+command -v svi >/dev/null || { echo "missing svi: install sealed-validator-identity first (https://github.com/SolanaVault/sealed-validator-identity)"; exit 1; }
 [ "$SRC" = /opt/ods ] || ln -sfn "$SRC" /opt/ods
 install -d -m 700 /etc/ods /var/lib/ods
 [ -e /etc/ods/ods.conf ] || { install -m 600 "$SRC/config/ods.conf.example" /etc/ods/ods.conf; echo "created /etc/ods/ods.conf - EDIT IT"; }
