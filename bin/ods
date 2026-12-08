@@ -29,7 +29,6 @@ set -uo pipefail
 # shellcheck source=../lib/provider-vultr.sh
 . "$ODS_ROOT/lib/provider-vultr.sh"
 SWAP="$ODS_ROOT/bin/ods-swap"
-PROVIDERS="cherry vultr"
 
 # ------------------------------------------------------------------ candidates / stock
 candidates(){  # prints "provider plan region" rows allowed by qualification + --any
@@ -438,7 +437,7 @@ doctor(){
   p_doctor
   primary_endpoints_check
   s_doctor
-  chk "SSH key for standbys ($SSH_KEY)" test -s "$SSH_KEY.pub"
+  chk "SSH key for standbys (public half $SSH_KEY_PUB)" test -s "$SSH_KEY_PUB"
   chk "candidates file ($CANDIDATES_FILE)" test -s "$CANDIDATES_FILE"
   chk "public RPC reachable" cluster_slot
   chk "this primary's public IP detectable" valid_ip "$(primary_ip)"

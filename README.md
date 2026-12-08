@@ -248,6 +248,7 @@ hosting provider controls (a rescue boot or a disk image reads every file withou
 |---|---|---|
 | Staked identity | plaintext file on disk, for years | sealed on disk; in RAM (`/run/svi/identity.json`) after `svi unseal`, until reboot |
 | Provider API tokens | plaintext files on disk, always | sealed on disk; in RAM **only while a standby is rented** |
+| SSH key for standbys (`SSH_SECRET`) | plaintext file on disk: anyone with root here can log in to a standby that holds the staked key | sealed on disk; in RAM only while a standby is rented; under vkt only ods's own `ssh` may read it |
 
 - `ods failover` (and `up`, `qualify`) unseals the provider token(s) it needs, and the staked key if
   it is still sealed: on a terminal svi asks for the passphrase once. Without a terminal (`--yes` in
@@ -268,6 +269,25 @@ they start may, except your validator binary through its own rule. The `ods` pre
 `/etc/ods` and the ods checkout while vkt runs, because ods runs what its config says (`ALERT_CMD`,
 `FD_BIN`, ...): changing the config takes `sudo vkt disable` first. `ALERT_CMD` always runs as a
 separate program, never inside ods.
+
+**Where the staked key may go.** `ods-swap to-standby` sends the key only to the standby ods rented
+itself: the server in ods's state file (from `ods up`), which the provider's API must still list as
+yours (tagged `ODS_OWNER_TAG`), reached with the host key pinned at its first login
+(`StrictHostKeyChecking=yes` from then on). An address passed on the command line is refused. Under
+vkt, seal the standby SSH key too, so root on the primary can't simply log in to that standby:
+
+```
+sudo svi seal --secret ods-ssh-key /root/.ssh/id_ed25519_ods --remove-plaintext
+# /etc/ods/ods.conf:
+SSH_SECRET=ods-ssh-key
+SSH_KEY_PUB=/root/.ssh/id_ed25519_ods.pub
+```
+
+With `SSH_SECRET` set, ods unseals the key for maintenance with the tokens and wipes it with them,
+and swaps use one SSH connection per step instead of a shared one (`SSH_MUX=0`): a shared
+connection's socket would let any root process run commands on the standby. That costs about one
+round trip per remote step. Every ssh call ignores `~/.ssh/config`, `/etc/ssh/ssh_config` and the
+global known_hosts file (`-F none`), where root could otherwise switch sharing back on.
 
 ## How it works
 
