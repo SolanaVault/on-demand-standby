@@ -12,9 +12,11 @@ PRIMARY_CLIENT=firedancer
 # (it runs the primary's own agave build and command line); an Agave primary may also use a
 # Firedancer standby (STANDBY_CLIENT=firedancer + STANDBY_FD_BIN / STANDBY_FD_TEMPLATE below).
 #STANDBY_CLIENT=agave
-# The staked identity keypair on the PRIMARY (root 0600). Copied to the standby only
-# during a swap and shredded there afterwards. Never the key the primary is started with.
-PRIMARY_STAKED_KEY=/etc/firedancer/keys/staked-identity.json
+# The staked identity keypair on the PRIMARY is held by svi (sealed-validator-identity): sealed on
+# disk, in plaintext only in RAM after `svi unseal` (default path: `svi path identity`, i.e.
+# /run/svi/identity.json). Copied to the standby only during a swap and shredded there afterwards.
+# Never the key the primary is started with. Setting a disk path here still works, but doctor fails.
+#PRIMARY_STAKED_KEY=/run/svi/identity.json
 
 # --- PRIMARY_CLIENT=firedancer
 # Firedancer config of the PRIMARY. Its [paths] identity_key must be a JUNK (unstaked) key: the
@@ -90,15 +92,20 @@ FD_PROMOTE_TIMEOUT=120
 #STANDBY_FD_TEMPLATE=/etc/ods/standby-firedancer.toml
 
 # ---------------------------------------------------------------- providers
-# Cherry Servers (https://api.cherryservers.com): API token file and project id.
-CHERRY_TOKEN_FILE=/etc/ods/cherry-api-token
+# Provider API tokens are sealed with svi and unsealed only for a maintenance window: ods asks for
+# the svi passphrase when it needs them (or run `sudo svi unseal` first), and wipes them from RAM
+# again once the standby is deleted (ODS_WIPE_TOKENS=0 keeps them unsealed until reboot).
+#   sudo svi seal --secret cherry-api-token FILE --remove-plaintext
+#ODS_WIPE_TOKENS=1
+# Cherry Servers (https://api.cherryservers.com): project id (token: svi secret cherry-api-token).
+#CHERRY_SECRET=cherry-api-token
 CHERRY_PROJECT_ID=
 # OS image slugs to try, in order (binary needs glibc >= the primary's build requirement).
 CHERRY_IMAGES="ubuntu_26_04_64bit ubuntu_24_04_64bit"
 # 2-disk plans (< 2 TB per disk) are ordered with this OS partition size so the rest can hold data.
 CHERRY_OS_PARTITION_GB=50
-# Vultr (experimental, see README): API key file. Leave the file absent to disable.
-VULTR_KEY_FILE=/etc/ods/vultr-api-key
+# Vultr (experimental, see README): enabled when the svi secret vultr-api-key is sealed.
+#VULTR_SECRET=vultr-api-key
 VULTR_OS_IDS="2760 2284"
 
 # Candidate server types (provider plan region qualified). Qualification is per standby client:
@@ -119,6 +126,11 @@ STANDBY_CONFIGURE_STAGES="hugetlbfs sysctl irq-affinity irq-balance kworkers cpu
 STANDBY_EXTRA_SSH_SOURCES=
 # Drop these shred destinations on the standby (e.g. DoubleZero multicast); default: all multicast.
 STANDBY_DROP_MULTICAST=1
+# Cap incoming traffic on the standby (Mbit/s), from before its snapshot download on. Some providers'
+# DDoS filters treat a 10+ Gbit/s snapshot download as an attack and null-route the server (seen on
+# Cherry: 14 Gbit/s flagged). Firedancer's validator traffic (AF_XDP) is not affected; an Agave
+# standby's is (kernel UDP), so don't go below a few Gbit/s. Empty = no cap.
+#STANDBY_MAX_RX_MBIT=10000
 
 # ---------------------------------------------------------------- timing / safety
 # Give up on a server that is not delivered within this many seconds (then try the next candidate).

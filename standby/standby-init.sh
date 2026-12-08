@@ -2,7 +2,7 @@
 # Prepare a freshly delivered bare-metal box as a Firedancer or Agave STANDBY (junk identity).
 # Runs ON the standby as root, from the unpacked bundle directory. Idempotent.
 #
-#   ./standby-init.sh --primary-ip IP [--private-net CIDR] [--check-only]
+#   ./standby-init.sh --primary-ip IP [--private-net CIDR] [--max-rx-mbit N] [--check-only]
 #
 # Nothing here depends on device or interface NAMES. Everything is discovered:
 #  - CPU/RAM/flags are checked against minimums (abort = unsuitable box)
@@ -31,11 +31,13 @@ PRIMARY_IP=""; EXTRA_SSH=""; MODE=""
 while [ $# -gt 0 ]; do case "$1" in
   --primary-ip) PRIMARY_IP=$2; shift 2;;
   --extra-ssh|--private-net) EXTRA_SSH=$2; shift 2;;
+  --max-rx-mbit) MAX_RX_MBIT=$2; shift 2;;
   --check-only) MODE=check; shift;;
   --firewall) MODE=firewall; shift;;
   --setup) MODE=setup; shift;;
   *) echo "unknown arg $1"; exit 2;; esac; done
 [[ "$PRIMARY_IP" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || { echo "need --primary-ip IPv4"; exit 2; }
+[[ -z "${MAX_RX_MBIT:-}" || "$MAX_RX_MBIT" =~ ^[1-9][0-9]*$ ]] || { echo "bad --max-rx-mbit (Mbit/s, integer)"; exit 2; }
 [[ -z "$EXTRA_SSH" || "$EXTRA_SSH" =~ ^[0-9./,\ ]+$ ]] || { echo "bad --extra-ssh (IPv4/CIDR list)"; exit 2; }
 for c in ${EXTRA_SSH//,/ }; do [[ "$c" != */* || "${c#*/}" -ge 8 ]] || { echo "--extra-ssh $c is too broad (/8 minimum)"; exit 2; }; done
 [ -n "$MODE" ] || { echo "need --check-only, --firewall or --setup"; exit 2; }
@@ -160,6 +162,39 @@ fi
 id "$FD_USER" >/dev/null 2>&1 || useradd -r -m -d "/home/$FD_USER" -s /usr/sbin/nologin "$FD_USER"
 # the staked key will live in /run (tmpfs): no swap, so it can never be paged to disk
 swapoff -a; sed -i -E 's@^([^#].*\sswap\s.*)$@# ods: \1@' /etc/fstab
+
+# Incoming rate cap (STANDBY_MAX_RX_MBIT), before the snapshot download: some providers' DDoS
+# filters take a multi-Gbit/s snapshot download for an attack and null-route the server. A policer
+# on the interface's ingress makes TCP senders back off. Firedancer's own traffic (AF_XDP) is
+# handled before tc and is not affected; the snapshot download, RPC and SSH (kernel TCP) are, and so
+# is an Agave standby's validator traffic (kernel UDP): keep the cap well above a few Gbit/s.
+if [ -n "${MAX_RX_MBIT:-}" ]; then
+  burst_kb=$(( MAX_RX_MBIT * 125 / 100 ))   # ~10 ms at the rate, in KB
+  # a unit, not just a tc call: tc settings vanish on reboot, and a rebooted standby downloads a
+  # fresh snapshot - exactly when the cap is needed. Runs before the validator on every boot.
+  cat > /etc/systemd/system/ods-rx-limit.service <<UNIT
+[Unit]
+Description=ODS: cap incoming traffic on $IFACE at ${MAX_RX_MBIT} Mbit/s (provider DDoS filters)
+After=network-online.target
+Wants=network-online.target
+Before=firedancer.service agave-validator.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=-/usr/sbin/tc qdisc del dev $IFACE ingress
+ExecStart=/usr/sbin/tc qdisc add dev $IFACE handle ffff: ingress
+# mtu: GRO merges packets up to 64 KB+
+ExecStart=/usr/sbin/tc filter add dev $IFACE parent ffff: protocol all prio 49 matchall action police rate ${MAX_RX_MBIT}mbit burst ${burst_kb}k mtu 1m conform-exceed drop
+ExecStop=-/usr/sbin/tc qdisc del dev $IFACE ingress
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl daemon-reload; systemctl enable -q ods-rx-limit.service; systemctl restart ods-rx-limit.service \
+    || fail "could not apply the incoming rate cap (tc)"
+  log "incoming traffic on $IFACE capped at ${MAX_RX_MBIT} Mbit/s (tc ingress policer, ods-rx-limit.service: also after reboots)"
+fi
 
 # ------------------------------------------------------------------ 6. disks
 # "free:DISK:START:SECTORS" -> append ONE partition exactly there, print its device path

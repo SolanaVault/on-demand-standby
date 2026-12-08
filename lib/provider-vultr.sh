@@ -5,9 +5,13 @@
 # the account limit refused the create. See README "Providers".
 
 VU_API=https://api.vultr.com/v2
-vu(){ printf 'Authorization: Bearer %s\n' "$(tr -d '\n\r ' <"$VULTR_KEY_FILE")" | curl -s -m 60 -H @- -H 'Content-Type: application/json' "$@"; }   # token not in argv
+vu(){ [ -s "$VULTR_KEY_FILE" ] || { echo "vultr: API key sealed (svi unseal $VULTR_SECRET)" >&2; return 1; }
+  printf 'Authorization: Bearer %s\n' "$(tr -d '\n\r ' <"$VULTR_KEY_FILE")" | curl -s -m 60 -H @- -H 'Content-Type: application/json' "$@"; }   # token not in argv
 
-vultr_enabled(){ [ -s "${VULTR_KEY_FILE:-/nonexistent}" ]; }
+vultr_enabled(){ [ -s "$VULTR_KEY_FILE" ] || svi is-sealed "$VULTR_SECRET"; }
+vultr_unlocked(){ [ -s "$VULTR_KEY_FILE" ]; }
+vultr_secret(){ echo "$VULTR_SECRET"; }
+vultr_token_file(){ echo "$VULTR_KEY_FILE"; }
 
 vultr_sshkey_id(){
   local pub id; pub=$(awk '{print $1" "$2}' "$SSH_KEY.pub")

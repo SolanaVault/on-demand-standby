@@ -149,12 +149,14 @@ Adding a provider = one file `lib/provider-NAME.sh` implementing six functions
 
 **Both clients:**
 - The validator **starts on a junk (unstaked) identity**. The staked keypair lives in a separate
-  root-only file (`PRIMARY_STAKED_KEY`) and is applied at runtime with `set-identity`. This is what
+  root-only file in RAM (`PRIMARY_STAKED_KEY`, held by svi) and is applied at runtime with `set-identity`. This is what
   makes every restart safe: a node always comes back unstaked. Consequence: after a restart
   *outside* ods you switch to the staked key yourself.
 - Your service manager restarts the validator on failure: after your maintenance it must come back
   by itself for `failback`.
 - `python3` ≥ 3.11, `curl`, `ssh`, `tar`; an API token of a supported provider.
+- [svi](https://github.com/SolanaVault/sealed-validator-identity) holding the staked key and the
+  provider tokens (see [Keys and tokens](#keys-and-tokens)).
 - `ods doctor` checks all of this and changes nothing.
 
 **Agave primary** (`PRIMARY_CLIENT=agave` and the `AGAVE_*` settings in `ods.conf`). Developed
@@ -206,19 +208,49 @@ behind the existing partitions (GPT only, table backed up first) and never modif
 ## Quick start
 
 ```bash
+# 1. svi: keys and API tokens sealed on disk, plaintext only in RAM (see "Keys and tokens" below)
+git clone https://github.com/SolanaVault/sealed-validator-identity /opt/src/svi && sudo /opt/src/svi/install.sh
+sudo svi init                                                   # choose the svi passphrase
+sudo svi seal /path/to/staked-identity.json --remove-plaintext
+sudo svi seal --secret cherry-api-token /path/to/token --remove-plaintext
+sudo svi unseal identity                                        # the staked key, into RAM
+# 2. ods
 git clone https://github.com/SolanaVault/on-demand-standby /opt/src/ods && cd /opt/src/ods
 sudo ./install.sh                     # code -> /opt/ods, config skeleton, SSH key, watchdog timer
 sudo $EDITOR /etc/ods/ods.conf        # PRIMARY_CLIENT=agave|firedancer and its settings
-echo '<cherry api token>' | sudo tee /etc/ods/cherry-api-token >/dev/null; sudo chmod 600 /etc/ods/cherry-api-token
 sudo ods doctor                # checks everything, changes nothing, spends nothing
 sudo ods stock                 # qualified types in stock right now, cheapest first
-sudo ods failover              # the real thing (asks once, before renting; run it in tmux/screen)
+sudo ods failover              # the real thing (svi passphrase, then asks once before renting; run it in tmux/screen)
 #   ... your maintenance on the primary ...
 sudo ods failback --wait       # waits until the primary is caught up, moves back, deletes the standby
 ```
 
 Other commands: `status`, `up`, `down`, `qualify PROVIDER PLAN REGION`, `qualify-queue`,
 `watchdog`, and `ods-swap {status|to-standby|to-primary|rehearse} HOST [--dry-run]`.
+
+## Keys and tokens
+
+ods requires [svi](https://github.com/SolanaVault/sealed-validator-identity) (sealed-validator-identity).
+Two kinds of secrets sit on the primary, and both are worth stealing from a server whose disk your
+hosting provider controls (a rescue boot or a disk image reads every file without logging in):
+
+| Secret | Without svi | With svi |
+|---|---|---|
+| Staked identity | plaintext file on disk, for years | sealed on disk; in RAM (`/run/svi/identity.json`) after `svi unseal`, until reboot |
+| Provider API tokens | plaintext files on disk, always | sealed on disk; in RAM **only while a standby is rented** |
+
+- `ods failover` (and `up`, `qualify`) unseals the provider token(s) it needs, and the staked key if
+  it is still sealed: on a terminal svi asks for the passphrase once. Without a terminal (`--yes` in
+  the background, timers) ods stops and tells you to run `sudo svi unseal` first.
+- When the standby is deleted (`failback`, `down`, a failed failover), ods wipes the tokens from RAM
+  again. `ODS_WIPE_TOKENS=0` keeps them until reboot.
+- The watchdog alerts when a standby exists but its token is sealed (after a reboot mid-maintenance):
+  it can't check or delete that server until you unseal.
+- `ods doctor` fails while the staked key or a token is plaintext on disk.
+- On the standby nothing changes: the staked key was always in tmpfs only and is shredded on hand-back.
+
+After a reboot of the primary, `sudo svi unseal identity` before anything needs the staked key
+(this is also when your validator would come back on its junk key anyway).
 
 ## How it works
 
