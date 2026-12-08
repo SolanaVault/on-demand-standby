@@ -123,7 +123,7 @@ provision(){ local prov=$1 id=$2 plan=$3 region=$4 t0=$5 pip=$6 s ip="" w=0
   say "delivered in $(( ($(date +%s)-t0)/60 )) min: $ip"
   sshs "$ip" "rm -rf /root/ods-bundle && mkdir -p /root/ods-bundle && tar -C /root/ods-bundle -xzf -" < "$BUNDLE_TGZ" \
     || { say "bundle upload failed"; return 2; }
-  init(){ SSHS_TIMEOUT=$SETUP_MAX_S sshs "$ip" "/root/ods-bundle/standby-init.sh --primary-ip $pip ${STANDBY_EXTRA_SSH_SOURCES:+--extra-ssh $(printf %q "$STANDBY_EXTRA_SSH_SOURCES")} $1" </dev/null 2>&1 | tee -a "$ODS_LOG"; }
+  init(){ SSHS_TIMEOUT=$SETUP_MAX_S sshs "$ip" "/root/ods-bundle/standby-init.sh --primary-ip $pip ${STANDBY_EXTRA_SSH_SOURCES:+--extra-ssh $(printf %q "$STANDBY_EXTRA_SSH_SOURCES")} ${STANDBY_MAX_RX_MBIT:+--max-rx-mbit $STANDBY_MAX_RX_MBIT} $1" </dev/null 2>&1 | tee -a "$ODS_LOG"; }
   init --check-only | grep '^RESULT {"ok":true' >/dev/null || { say "hardware check failed on $plan"; return 2; }
   # firewall FIRST, then confirm it with a NEW login right away (the box rolls it back after 3 min otherwise)
   init --firewall | grep -E '^\[|^RESULT' | tee >(cat >&2) | grep '^RESULT {"ok":true' >/dev/null || { say "firewall stage failed"; return 2; }

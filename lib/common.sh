@@ -47,6 +47,7 @@ ods_load_config(){
   PUBLIC_RPCS=${PUBLIC_RPCS:-https://api.mainnet-beta.solana.com}
   ALERT_CMD=${ALERT_CMD:-logger -t ods}
   STANDBY_CONFIGURE_STAGES=${STANDBY_CONFIGURE_STAGES:-hugetlbfs sysctl irq-affinity irq-balance kworkers cpuset console snapshots}
+  [[ -z "${STANDBY_MAX_RX_MBIT:-}" || "$STANDBY_MAX_RX_MBIT" =~ ^[1-9][0-9]*$ ]] || { echo "STANDBY_MAX_RX_MBIT must be a whole number of Mbit/s" >&2; exit 2; }
   mkdir -p "$ODS_STATE_DIR"; chmod 700 "$ODS_STATE_DIR"
   [[ "$STAKED_PUBKEY" =~ ^[1-9A-HJ-NP-Za-km-z]{32,44}$ ]] || { echo "STAKED_PUBKEY is not a base58 pubkey" >&2; exit 2; }
   [[ "$SWAP_MAX_LAG" =~ ^[0-9]+$ && "$DELIVERY_MAX_S" =~ ^[0-9]+$ && "$CATCHUP_MAX_S" =~ ^[0-9]+$ && "$FD_FAILOVER_TUNNEL_PORT" =~ ^[0-9]+$ && "$FD_PROMOTE_TIMEOUT" =~ ^[0-9]+$ ]] || { echo "numeric settings must be integers" >&2; exit 2; }
