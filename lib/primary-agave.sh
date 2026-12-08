@@ -61,7 +61,9 @@ p_id(){ local out
 i = json.load(sys.stdin).get("id", "")
 if isinstance(i, str) and re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", i): print(i)' 2>/dev/null
   return 0; }
-keypub_local(){ local k; k=$("$AGAVE_KEYGEN" pubkey "$1" </dev/null 2>/dev/null | tail -1 | tr -d '[:space:]')
+# the svi-held key: svi computes its pubkey (svi >= 0.2.1); vkt lets only svi's own helpers read it
+keypub_local(){ local k; [ "$1" = "$(svi path identity)" ] && svi pubkey 2>/dev/null && return 0
+  k=$("$AGAVE_KEYGEN" pubkey "$1" </dev/null 2>/dev/null | tail -1 | tr -d '[:space:]')
   [[ "$k" =~ ^$B58$ ]] && echo "$k"; return 0; }
 
 # staked key as authorized voter (stdin, root-only file). Harmless while the identity is junk

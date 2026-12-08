@@ -72,7 +72,9 @@ ods_lock_or_exit(){
 }
 
 say(){ printf '[%s] %s\n' "$(date -u +%T)" "$*" | tee -a "$ODS_LOG" >&2; }
-alert(){ say "ALERT: $*"; $ALERT_CMD "ods: $*" >/dev/null 2>&1 || true; }
+# ALERT_CMD runs as its own program (env), never as a builtin or function inside ods: ods may read
+# the staked key, the alert command must not be able to.
+alert(){ say "ALERT: $*"; env -- $ALERT_CMD "ods: $*" >/dev/null 2>&1 || true; }
 die(){ say "ABORT: $*"; alert "aborted: $*"; exit 1; }
 
 # ------------------------------------------------------------------ secrets (svi)

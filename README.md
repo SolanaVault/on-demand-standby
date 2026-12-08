@@ -252,6 +252,13 @@ hosting provider controls (a rescue boot or a disk image reads every file withou
 After a reboot of the primary, `sudo svi unseal identity` before anything needs the staked key
 (this is also when your validator would come back on its junk key anyway).
 
+**With [vkt](https://github.com/SolanaVault/validator-key-tripwire)** guarding the unsealed key
+(`VKT_ALLOW_PRESETS=svi ods`): `ods` and `ods-swap` read the key and the tokens themselves; nothing
+they start may, except your validator binary through its own rule. The `ods` preset also locks
+`/etc/ods` and the ods checkout while vkt runs, because ods runs what its config says (`ALERT_CMD`,
+`FD_BIN`, ...): changing the config takes `sudo vkt disable` first. `ALERT_CMD` always runs as a
+separate program, never inside ods.
+
 ## How it works
 
 - **Bundle.** Every run ships what the primary runs *now*, so upgrades carry over automatically:

@@ -48,7 +48,9 @@ p_load_config(){
 p_metrics(){ curl -s -m 3 "127.0.0.1:$P_METRICS_PORT/metrics"; }
 p_metric(){ p_metrics | metric "$1"; }
 p_id(){ (cd /tmp && _last_pubkey timeout 20 "$FD_BIN" get-identity --config "$PRIMARY_FD_CONFIG" 2>/dev/null 9>&- 3<&-); }
-keypub_local(){ (cd /tmp && "$FD_BIN" keys pubkey "$1" --config "$PRIMARY_FD_CONFIG" 2>/dev/null 9>&- 3<&- | tail -1); }
+# the svi-held key: svi computes its pubkey (svi >= 0.2.1); vkt lets only svi's own helpers read it
+keypub_local(){ [ "$1" = "$(svi path identity)" ] && svi pubkey 2>/dev/null && return 0
+  (cd /tmp && "$FD_BIN" keys pubkey "$1" --config "$PRIMARY_FD_CONFIG" 2>/dev/null 9>&- 3<&- | tail -1); }
 p_unprepare_staked(){ return 0; }
 p_prepare_staked(){ return 0; }
 p_setid(){ (cd /tmp && timeout -s KILL "$SETID_TIMEOUT" "$FD_BIN" set-identity --config "$PRIMARY_FD_CONFIG" "$@" 9>&- 3<&-); }
