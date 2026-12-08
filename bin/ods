@@ -9,8 +9,9 @@
 #   ods status                      current standby, identities, tagged servers
 #   ods down [--force]              shred any staked key on the standby, delete it, verify
 #   ods failover [--yes]            up -> rehearse -> move the staked identity to the standby
-#   ods failback [--wait]           primary ready (junk key, caught up) -> move the identity back
+#   ods failback [--wait] [--keep]  primary ready (junk key, caught up) -> move the identity back
 #                                          -> shred the key copy -> delete the standby
+#                                          (--keep: leave the keyless standby for tests; ods down later)
 #   ods qualify [--keep] PROVIDER PLAN REGION   prove a server type end to end (throwaway keys only);
 #                                          --keep: a failure leaves the server for inspection, and the
 #                                          same command run again resumes on it
@@ -251,9 +252,10 @@ primary_ready(){  # prints the reason when not ready
   [ "$lag" -le "$SWAP_MAX_LAG" ] || { echo "primary not caught up (lag $lag)"; return 1; }
 }
 failback(){
+  local keep=0 a; for a in "$@"; do case "$a" in --keep) keep=1;; --wait) WAIT=1;; *) die "usage: ods failback [--wait] [--keep]";; esac; done
   [ -s "$ODS_STATE" ] && valid_ip "$(state_get ip)" || die "no standby recorded - nothing to fail back from"
   local ip rc why waited=0; ip=$(state_get ip)
-  say "FAILBACK: move the staked identity from standby $ip back to this primary, then delete the standby"
+  say "FAILBACK: move the staked identity from standby $ip back to this primary, then $( ((keep)) && echo "KEEP the standby (keys removed; delete later: ods down)" || echo "delete the standby")"
   [ "$(standby_state "$ip")" = staked ] || die "standby $ip is not running the staked identity ($(standby_state "$ip")) - check: ods status"
   until why=$(primary_ready); do
     [ "${WAIT:-0}" = 1 ] || die "primary not ready: $why (fix it, or use --wait to wait up to $((CATCHUP_MAX_S/60)) min)"
@@ -266,6 +268,12 @@ failback(){
   swap_retry 10 to-primary "$ip"; rc=$?
   trap - INT HUP TERM
   [ $rc = 0 ] || die "failback failed (rc $rc); standby $ip left running (state: $(standby_state "$ip")) - check: ods status"
+  if ((keep)); then
+    sshs "$ip" "shred -u /run/ods/* 2>/dev/null; test ! -e $S_STAKED_KEY" </dev/null 2>/dev/null \
+      || alert "could not verify key removal on kept standby $ip - check it"
+    say "FAILBACK done: this primary votes again; standby $ip KEPT without keys (billing continues - delete with: ods down; the watchdog deletes it $WATCHDOG_DELETE_AFTER_H h after creation, at $(date -u -d "@$(( $(state_get created) + WATCHDOG_DELETE_AFTER_H*3600 ))" +%H:%MZ))"
+    return 0
+  fi
   down
   say "FAILBACK done: this primary votes again, standby deleted"
 }
@@ -426,7 +434,7 @@ case "$CMD" in
   down) down ;;
   status) status ;;
   failover) failover ;;
-  failback) failback ;;
+  failback) failback "$@" ;;
   qualify) [ $# -eq 3 ] || { [ $# -eq 4 ] && [ "$1" = --keep ]; } || { echo "usage: ods qualify [--keep] PROVIDER PLAN REGION"; exit 2; }; qualify "$@" ;;
   setup) setup_recorded ;;
   qualify-queue) qualify_queue ;;
