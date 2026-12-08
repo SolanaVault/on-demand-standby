@@ -119,6 +119,11 @@ STANDBY_CONFIGURE_STAGES="hugetlbfs sysctl irq-affinity irq-balance kworkers cpu
 STANDBY_EXTRA_SSH_SOURCES=
 # Drop these shred destinations on the standby (e.g. DoubleZero multicast); default: all multicast.
 STANDBY_DROP_MULTICAST=1
+# Cap incoming traffic on the standby (Mbit/s), from before its snapshot download on. Some providers'
+# DDoS filters treat a 10+ Gbit/s snapshot download as an attack and null-route the server (seen on
+# Cherry: 14 Gbit/s flagged). Firedancer's validator traffic (AF_XDP) is not affected; an Agave
+# standby's is (kernel UDP), so don't go below a few Gbit/s. Empty = no cap.
+#STANDBY_MAX_RX_MBIT=10000
 
 # ---------------------------------------------------------------- timing / safety
 # Give up on a server that is not delivered within this many seconds (then try the next candidate).
