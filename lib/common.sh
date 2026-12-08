@@ -7,6 +7,7 @@ ODS_CONF=${ODS_CONF:-/etc/ods/ods.conf}
 ODS_STATE_DIR=${ODS_STATE_DIR:-/var/lib/ods}
 ODS_LOG=$ODS_STATE_DIR/ods.log
 ODS_STATE=$ODS_STATE_DIR/state.json
+PROVIDERS="cherry vultr"   # lib/provider-<name>.sh
 ODS_KNOWN_HOSTS=$ODS_STATE_DIR/known_hosts
 
 # Fixed layout ON THE STANDBY (independent of the primary's paths; client specifics in lib/standby-*.sh).
@@ -38,7 +39,20 @@ ods_load_config(){
     echo "FD_NATIVE_FAILOVER=1 needs Firedancer on both nodes (PRIMARY_CLIENT=firedancer, STANDBY_CLIENT=firedancer)" >&2; exit 2; fi
   if [ -z "${CANDIDATES_FILE:-}" ]; then
     if [ "$STANDBY_CLIENT" = agave ]; then CANDIDATES_FILE=/etc/ods/candidates-agave.conf; else CANDIDATES_FILE=/etc/ods/candidates.conf; fi; fi
-  SSH_KEY=${SSH_KEY:-/root/.ssh/id_ed25519_ods}
+  # the private key for standbys. SSH_SECRET=NAME keeps it sealed with svi (plaintext only in RAM,
+  # and under vkt readable only by ods's own ssh): root on this machine then can't log in to a
+  # standby that holds the staked key. Its public half stays on disk (SSH_KEY_PUB).
+  SSH_SECRET=${SSH_SECRET:-}
+  if [ -n "$SSH_SECRET" ]; then
+    SSH_KEY=$(svi path "$SSH_SECRET")
+    : "${SSH_KEY_PUB:?set SSH_KEY_PUB (the public half of $SSH_SECRET) in $ODS_CONF}"
+  else
+    SSH_KEY=${SSH_KEY:-/root/.ssh/id_ed25519_ods}; SSH_KEY_PUB=${SSH_KEY_PUB:-$SSH_KEY.pub}
+  fi
+  # one shared SSH connection per swap (faster, see sshs). Its socket would let any root process
+  # on this machine run commands on the standby without the key: off when the key is sealed
+  SSH_MUX=${SSH_MUX:-$([ -n "$SSH_SECRET" ] && echo 0 || echo 1)}
+  case "$SSH_MUX" in 0|1) ;; *) echo "SSH_MUX must be 0 or 1" >&2; exit 2;; esac
   # regional endpoint table (shipped with the code; set REGIONAL_ENDPOINTS to use your own copy)
   REGIONAL_ENDPOINTS=${REGIONAL_ENDPOINTS:-$ODS_ROOT/config/regional-endpoints.conf}
   MAX_PRICE_PER_HOUR=${MAX_PRICE_PER_HOUR:-3.0}; USD_TO_EUR=${USD_TO_EUR:-0.92}
@@ -92,6 +106,7 @@ need_secrets(){ local n miss=()
 # the staked key (if svi holds it) + the tokens of the given providers (default: all configured)
 unseal_for_maintenance(){ local names=() p
   [ "$PRIMARY_STAKED_KEY" = "$(svi path identity)" ] && names+=(identity)
+  [ -n "$SSH_SECRET" ] && [ ! -s "$SSH_KEY" ] && names+=("$SSH_SECRET")
   for p in ${1:-$PROVIDERS}; do "${p}_enabled" && ! "${p}_unlocked" && names+=("$("${p}_secret")"); done
   [ ${#names[@]} -eq 0 ] || need_secrets "${names[@]}"; }
 # after the last standby is gone: wipe the provider tokens svi unsealed (ODS_WIPE_TOKENS=0 keeps them)
@@ -99,6 +114,7 @@ wipe_tokens(){ local p n f names=()
   [ "$ODS_WIPE_TOKENS" = 1 ] || return 0
   for p in $PROVIDERS; do n=$("${p}_secret"); f=$(svi path "$n")
     [ -e "$f" ] && [ "$f" = "$("${p}_token_file")" ] && svi is-sealed "$n" && names+=("$n"); done
+  [ -n "$SSH_SECRET" ] && [ -e "$SSH_KEY" ] && svi is-sealed "$SSH_SECRET" && names+=("$SSH_SECRET")
   [ ${#names[@]} -eq 0 ] && return 0
   svi wipe "${names[@]}" >/dev/null && say "provider token(s) sealed again: ${names[*]} (wiped from RAM)"; }
 
@@ -134,9 +150,17 @@ primary_ip(){ ip -o route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="src"){p
 # login to that same server must match it.
 # the same, with an SSH port forward (-L/-R/-N ...) and its own connection (never the mux master):
 # the forward must exist before the remote command runs, else ssh exits 255 and nothing ran
-sshs_fwd(){ local h=$1; shift; local opts=(); while [[ "${1:-}" == -* ]]; do opts+=("$1"); [[ "$1" == -[LR] ]] && { opts+=("$2"); shift; }; shift; done
-  ssh -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes \
-  -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$(known_hosts_for "$h")" "${opts[@]}" "root@$h" "$@" </dev/null; }
+sshs_fwd(){ local h=$1; shift; local opts=() base; while [[ "${1:-}" == -* ]]; do opts+=("$1"); [[ "$1" == -[LR] ]] && { opts+=("$2"); shift; }; shift; done
+  mapfile -t base < <(ssh_opts "$h")
+  ssh "${base[@]}" -o ControlMaster=no -o ControlPath=none -o ExitOnForwardFailure=yes "${opts[@]}" "root@$h" "$@" </dev/null; }
+# options every ssh call uses: no ~/.ssh/config or /etc/ssh/ssh_config (root could switch a shared
+# connection on there, or add hosts), no global known_hosts, only our key. ODS_SSH_STRICT=1
+# (ods-swap, once it has confirmed the standby): the pinned host key must match, never learn one.
+ssh_opts(){ local h=$1
+  printf '%s\n' -F none -i "$SSH_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 \
+    -o ServerAliveInterval=5 -o ServerAliveCountMax=3 -o GlobalKnownHostsFile=/dev/null \
+    -o UserKnownHostsFile="$(known_hosts_for "$h")" \
+    -o StrictHostKeyChecking="$([ "${ODS_SSH_STRICT:-0}" = 1 ] && echo yes || echo accept-new)"; }
 known_hosts_for(){ local h=$1
   if [ -s "$ODS_STATE" ] && [ "$(state_get ip)" = "$h" ]; then echo "$ODS_STATE_DIR/known_hosts.$(state_get provider)-$(state_get id)"
   else echo "$ODS_KNOWN_HOSTS"; fi; }
@@ -146,10 +170,10 @@ kill_tree(){ local c; kill -STOP "$1" 2>/dev/null; for c in $(pgrep -P "$1"); do
 # ODS_SSH_MUX=PATH (set by ods-swap): reuse ONE connection per host for every call (ControlMaster):
 # a new SSH connection costs ~6 round trips (~1 s at 190 ms), a multiplexed call ~1. If the master
 # is gone, ssh silently opens a normal connection (ControlMaster=auto).
-sshs(){ local h=$1 mux=(); shift
+sshs(){ local h=$1 mux=(-o ControlMaster=no -o ControlPath=none) base; shift
   [ -n "${ODS_SSH_MUX:-}" ] && mux=(-o ControlMaster=auto -o "ControlPath=$ODS_SSH_MUX-%C" -o ControlPersist=120)
-  ${SSHS_TIMEOUT:+timeout -s KILL "$SSHS_TIMEOUT"} ssh "${mux[@]}" -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
-  -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$(known_hosts_for "$h")" "root@$h" "$@"; }
+  mapfile -t base < <(ssh_opts "$h")
+  ${SSHS_TIMEOUT:+timeout -s KILL "$SSHS_TIMEOUT"} ssh "${base[@]}" "${mux[@]}" "root@$h" "$@"; }
 
 # --- regional endpoints (standby/localize-endpoints.py): "provider: role@region, ..." per line
 endpoints_plan(){ python3 -I "$ODS_ROOT/standby/localize-endpoints.py" "$REGIONAL_ENDPOINTS" "$@" --plan; }

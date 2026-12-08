@@ -22,15 +22,15 @@ cherry_token_file(){ echo "$CHERRY_TOKEN_FILE"; }
 
 # Register $SSH_KEY.pub with Cherry if it is not there yet; prints the key id.
 cherry_sshkey_id(){
-  local pub; pub=$(awk '{print $1" "$2}' "$SSH_KEY.pub")
+  local pub; pub=$(awk '{print $1" "$2}' "$SSH_KEY_PUB")
   local id; id=$(ch "$CH_API/ssh-keys" | python3 -I -c 'import json,sys
 pub=sys.argv[1]
 for k in json.load(sys.stdin):
     if " ".join(k.get("key","").split()[:2])==pub: print(k["id"]); break' "$pub")
   if [ -z "$id" ]; then
     # labels must be unique per account: one per key (fingerprint), never reuse another key's label
-    local label; label="ods-$(ssh-keygen -lf "$SSH_KEY.pub" | awk '{print $2}' | sed 's/^SHA256://' | tr -dc 'A-Za-z0-9' | cut -c1-12)"
-    id=$(ch -X POST "$CH_API/ssh-keys" -d "{\"label\":\"$label\",\"key\":\"$(cat "$SSH_KEY.pub")\"}" | python3 -I -c 'import json,sys
+    local label; label="ods-$(ssh-keygen -lf "$SSH_KEY_PUB" | awk '{print $2}' | sed 's/^SHA256://' | tr -dc 'A-Za-z0-9' | cut -c1-12)"
+    id=$(ch -X POST "$CH_API/ssh-keys" -d "{\"label\":\"$label\",\"key\":\"$(cat "$SSH_KEY_PUB")\"}" | python3 -I -c 'import json,sys
 d=json.load(sys.stdin); i=d.get("id") if isinstance(d,dict) else None
 if isinstance(i,int) and i>0 and not d.get("code"): print(i)
 else: print("cherry: SSH key registration failed: %s" % (d.get("message") if isinstance(d,dict) else d), file=sys.stderr)')

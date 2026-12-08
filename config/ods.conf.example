@@ -119,6 +119,11 @@ USD_TO_EUR=0.92
 # ---------------------------------------------------------------- standby
 # SSH key used to reach standbys (created by install.sh if missing).
 SSH_KEY=/root/.ssh/id_ed25519_ods
+# ...or sealed with svi (recommended with vkt, see README "Where the staked key may go"):
+#   sudo svi seal --secret ods-ssh-key /root/.ssh/id_ed25519_ods --remove-plaintext
+# SSH_SECRET=ods-ssh-key
+# SSH_KEY_PUB=/root/.ssh/id_ed25519_ods.pub
+# SSH_MUX=0      # one shared SSH connection per swap: 1 = faster, default 0 with SSH_SECRET
 # Firedancer `configure` stages on the standby (must exist in your Firedancer version;
 # network stages are not needed because the standby uses the socket provider).
 STANDBY_CONFIGURE_STAGES="hugetlbfs sysctl irq-affinity irq-balance kworkers cpuset console snapshots"

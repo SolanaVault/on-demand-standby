@@ -14,12 +14,12 @@ vultr_secret(){ echo "$VULTR_SECRET"; }
 vultr_token_file(){ echo "$VULTR_KEY_FILE"; }
 
 vultr_sshkey_id(){
-  local pub id; pub=$(awk '{print $1" "$2}' "$SSH_KEY.pub")
+  local pub id; pub=$(awk '{print $1" "$2}' "$SSH_KEY_PUB")
   id=$(vu "$VU_API/ssh-keys" | python3 -I -c 'import json,sys
 pub=sys.argv[1]
 for k in json.load(sys.stdin).get("ssh_keys",[]):
     if " ".join(k["ssh_key"].split()[:2])==pub: print(k["id"]); break' "$pub")
-  [ -n "$id" ] || id=$(vu -X POST "$VU_API/ssh-keys" -d "{\"name\":\"ods\",\"ssh_key\":\"$(cat "$SSH_KEY.pub")\"}" | python3 -I -c 'import json,sys;print(json.load(sys.stdin).get("ssh_key",{}).get("id",""))')
+  [ -n "$id" ] || id=$(vu -X POST "$VU_API/ssh-keys" -d "{\"name\":\"ods\",\"ssh_key\":\"$(cat "$SSH_KEY_PUB")\"}" | python3 -I -c 'import json,sys;print(json.load(sys.stdin).get("ssh_key",{}).get("id",""))')
   echo "$id"
 }
 

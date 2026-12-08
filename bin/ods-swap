@@ -27,6 +27,10 @@
 set -uo pipefail
 # shellcheck source=../lib/common.sh
 . "$(dirname "$(readlink -f "$0")")/../lib/common.sh"
+# shellcheck source=../lib/provider-cherry.sh
+. "$ODS_ROOT/lib/provider-cherry.sh"
+# shellcheck source=../lib/provider-vultr.sh
+. "$ODS_ROOT/lib/provider-vultr.sh"
 ods_load_config
 
 CMD=${1:-}; HOST=${2:-}; shift 2 2>/dev/null || true
@@ -51,7 +55,10 @@ votor_gap(){ local dir=$1 a b
   [[ "$a" =~ ^[0-9.]+$ && "$b" =~ ^[0-9.]+$ ]] && echo "  votor gap $(python3 -c "print('%.2f s' % (float('$b') - float('$a')))") (old voter's votor switched away -> new voter's votor switched in; clocks NTP-synced)"; }
 # one SSH connection to the standby for the whole run (see sshs): inside the voting gap every
 # remote step then costs ~1 round trip instead of ~6
-if [ -w /run ]; then export ODS_SSH_MUX=/run/ods-mux-$$; else export ODS_SSH_MUX=/tmp/ods-mux-$UID-$$; fi
+# (SSH_MUX=0, the default with a sealed SSH key: its socket would be a way onto the standby)
+if [ "$SSH_MUX" = 1 ]; then
+  if [ -w /run ]; then export ODS_SSH_MUX=/run/ods-mux-$$; else export ODS_SSH_MUX=/tmp/ods-mux-$UID-$$; fi
+fi
 
 ok(){ printf '  OK %s\n' "$*"; }
 refuse(){ say "REFUSED (nothing changed): $*"; alert "swap refused (nothing changed): $*"; exit $EX_REFUSED; }
@@ -59,6 +66,24 @@ run(){ if ((DRY)); then printf '  DRY-RUN would run:'; printf ' %q' "$@"; echo; 
 # all questions are asked BEFORE the first identity change; afterwards nothing waits for a human
 confirm(){ ((YES||DRY)) && return 0; local a=""; read -r -p "  >>> $* [yes/NO] " a </dev/tty 2>/dev/null; [ "$a" = yes ] || refuse "not confirmed"; }
 sb(){ sshs "$HOST" "$@" </dev/null; }
+
+# The staked key goes only to the standby ods rented itself: the server in ods's state file (from
+# `ods up`), which the provider's API still lists as ours (tagged with ODS_OWNER_TAG), reached with
+# the host key pinned at its first login - never to an address someone passes on the command line.
+verify_standby(){ local prov id ip kh p known=0
+  [ -s "$ODS_STATE" ] || refuse "no standby rented by ods (no $ODS_STATE): the staked key only goes to a standby from 'ods up'"
+  prov=$(state_get provider); id=$(state_get id); ip=$(state_get ip)
+  [ -n "$id" ] && [ "$ip" = "$HOST" ] || refuse "$HOST is not the standby ods rented (${ip:-none})"
+  for p in $PROVIDERS; do [ "$p" = "$prov" ] && known=1; done
+  ((known)) || refuse "unknown provider '$prov' in $ODS_STATE"
+  "${prov}_unlocked" || refuse "$prov API token sealed: cannot confirm $HOST is our server (sudo svi unseal $("${prov}_secret"))"
+  "${prov}_list_tagged" | awk -v id="$id" -v ip="$ip" '$2 == id && $3 == ip { f = 1 } END { exit !f }' \
+    || refuse "$prov does not list server $id ($ip) as our standby (tag $ODS_OWNER_TAG)"
+  kh=$(known_hosts_for "$HOST")
+  [ -s "$kh" ] || refuse "no host key pinned for $prov server $id ($kh)"
+  export ODS_SSH_STRICT=1   # from here on the pinned host key must match
+  ok "standby $HOST is our $prov server $id (provider API), host key pinned"
+}
 q(){ printf '%q' "$1"; }
 
 # ------------------------------------------------------------------ identity state (3-way)
@@ -325,6 +350,7 @@ native_to_primary(){
 # ================================================================== primary -> standby
 to_standby(){
   say "SWAP primary -> standby $HOST (dry-run=$DRY)"
+  verify_standby
   precheck
   [ "$(stable p_state)" = staked ] || refuse "primary is not staked ($(p_id))"
   p_start_ok || refuse "this primary's validator was not started with its junk identity: a restart during maintenance would vote again (see README)"

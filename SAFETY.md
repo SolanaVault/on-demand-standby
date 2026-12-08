@@ -218,7 +218,13 @@ are finalized (a few minutes) before switching the primary to the staked key wit
   to fall back to set-identity.
 - SSH host keys are trusted on first use per rented server (`StrictHostKeyChecking=accept-new`, a
   separate known_hosts file per server). A machine-in-the-middle at the provider during the first
-  connection is not detected.
+  connection is not detected. The staked key itself is sent only after ods-swap has confirmed the
+  standby (state file, provider API, pinned host key; `StrictHostKeyChecking=yes` from then on).
+- Root on the primary can still run a genuine `ods failover`. With the SSH key sealed (`SSH_SECRET`)
+  and vkt, it can't then log in to the standby; without them it can, and read the key there.
+- With native Firedancer failover, the SSH port forward listens on the primary's 127.0.0.1 during the
+  promote: a local process could connect to the standby's failover endpoint through it (it still has
+  to pass Firedancer's signed challenge, which needs the identity key).
 - If this primary's outgoing public IP changes during maintenance (multi-homed host, routing
   change), the standby firewall locks it out and failback fails with an SSH error. List extra
   source IPs in `STANDBY_EXTRA_SSH_SOURCES`; the provider's web console still works.
