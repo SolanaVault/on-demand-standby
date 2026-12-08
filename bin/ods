@@ -408,7 +408,6 @@ YES=0; ANY=0; FORCE=0; WAIT=0; PLAN=""; REGION=""; MAX_N=99
 while [ $# -gt 0 ]; do case "$1" in
   --yes) YES=1;; --wait) WAIT=1;; --any) ANY=1;; --force) FORCE=1;; --plan) PLAN=$2; shift;; --region) REGION=$2; shift;;
   --max) MAX_N=$2; shift;; --) shift; break;; *) break;; esac; shift; done
-export ANY PLAN REGION
 case "$CMD" in
   ""|-h|--help|help) sed -n 2,19p "$0"; exit 0 ;;
   watchdog) [ -r "$ODS_CONF" ] || exit 0 ;;            # timer before configuration: nothing to do
