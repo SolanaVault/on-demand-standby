@@ -170,10 +170,30 @@ swapoff -a; sed -i -E 's@^([^#].*\sswap\s.*)$@# ods: \1@' /etc/fstab
 # is an Agave standby's validator traffic (kernel UDP): keep the cap well above a few Gbit/s.
 if [ -n "${MAX_RX_MBIT:-}" ]; then
   burst_kb=$(( MAX_RX_MBIT * 125 / 100 ))   # ~10 ms at the rate, in KB
-  tc qdisc del dev "$IFACE" ingress 2>/dev/null || true
-  tc qdisc add dev "$IFACE" handle ffff: ingress
-  tc filter add dev "$IFACE" parent ffff: protocol all prio 49 matchall action police rate "${MAX_RX_MBIT}mbit" burst "${burst_kb}k" mtu 1m conform-exceed drop   # mtu: GRO merges packets up to 64 KB+
-  log "incoming traffic on $IFACE capped at ${MAX_RX_MBIT} Mbit/s (tc ingress policer)"
+  # a unit, not just a tc call: tc settings vanish on reboot, and a rebooted standby downloads a
+  # fresh snapshot - exactly when the cap is needed. Runs before the validator on every boot.
+  cat > /etc/systemd/system/ods-rx-limit.service <<UNIT
+[Unit]
+Description=ODS: cap incoming traffic on $IFACE at ${MAX_RX_MBIT} Mbit/s (provider DDoS filters)
+After=network-online.target
+Wants=network-online.target
+Before=firedancer.service agave-validator.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=-/usr/sbin/tc qdisc del dev $IFACE ingress
+ExecStart=/usr/sbin/tc qdisc add dev $IFACE handle ffff: ingress
+# mtu: GRO merges packets up to 64 KB+
+ExecStart=/usr/sbin/tc filter add dev $IFACE parent ffff: protocol all prio 49 matchall action police rate ${MAX_RX_MBIT}mbit burst ${burst_kb}k mtu 1m conform-exceed drop
+ExecStop=-/usr/sbin/tc qdisc del dev $IFACE ingress
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl daemon-reload; systemctl enable -q ods-rx-limit.service; systemctl restart ods-rx-limit.service \
+    || fail "could not apply the incoming rate cap (tc)"
+  log "incoming traffic on $IFACE capped at ${MAX_RX_MBIT} Mbit/s (tc ingress policer, ods-rx-limit.service: also after reboots)"
 fi
 
 # ------------------------------------------------------------------ 6. disks
