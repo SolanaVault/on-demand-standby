@@ -147,6 +147,7 @@ Firedancer has been used on mainnet, Firedancer → Agave has not. Prove it on t
 | Failure | Result |
 |---|---|
 | No qualified server in stock / delivery > 45 min / hardware check fails | next candidate; if none: abort, primary untouched |
+| Standby goes dark (no SSH for `DARK_MAX_S`) during setup or catch-up, e.g. null-routed by the provider | alert, delete it (the staked key is not on it yet), next candidate; at most `STANDBY_MAX_TRIES` servers |
 | Standby does not catch up | abort before any swap; standby left for inspection (`ods down`), watchdog deletes it after 6 h |
 | Rehearsal on standby fails | abort before any swap |
 | Swap to standby fails before the primary went to junk | abort, primary still votes, standby deleted |

@@ -297,7 +297,11 @@ global known_hosts file (`-F none`), where root could otherwise switch sharing b
   the primary; automatic rollback unless a new login works) → data disks by discovery, labelled
   and mounted by label → client, sysctl, CPU governor, units → start, wait until caught up. If
   systemd gives up on the validator while it catches up (e.g. a snapshot source stalls), ods
-  restarts it up to `CATCHUP_RESTARTS` times. On an Agave standby every node operation runs through
+  restarts it up to `CATCHUP_RESTARTS` times. A standby that stops answering SSH for `DARK_MAX_S`
+  (120 s) during setup or catch-up - typically null-routed by the provider's DDoS filter - is
+  deleted with an alert, and the next candidate is tried (at most `STANDBY_MAX_TRIES` servers). With
+  `STANDBY_MAX_RX_MBIT` the snapshot download is limited to 60% of the cap on the receiving side. On
+  an Agave standby every node operation runs through
   `ods-node`, which uses the same code (`lib/primary-agave.sh`) as the primary.
 - **Swap** (`bin/ods-swap`): wait for a safe window → old voter to junk → copy its vote history →
   new voter `set-identity` with that history and the staked key. Before every staked switch the

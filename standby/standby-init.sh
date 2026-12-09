@@ -164,10 +164,14 @@ id "$FD_USER" >/dev/null 2>&1 || useradd -r -m -d "/home/$FD_USER" -s /usr/sbin/
 swapoff -a; sed -i -E 's@^([^#].*\sswap\s.*)$@# ods: \1@' /etc/fstab
 
 # Incoming rate cap (STANDBY_MAX_RX_MBIT), before the snapshot download: some providers' DDoS
-# filters take a multi-Gbit/s snapshot download for an attack and null-route the server. A policer
-# on the interface's ingress makes TCP senders back off. Firedancer's own traffic (AF_XDP) is
-# handled before tc and is not affected; the snapshot download, RPC and SSH (kernel TCP) are, and so
-# is an Agave standby's validator traffic (kernel UDP): keep the cap well above a few Gbit/s.
+# filters take a multi-Gbit/s snapshot download for an attack and null-route the server.
+# The real limit is on the receiving side of the download (curl --limit-rate, below): a full
+# receive buffer closes the TCP window, so the sender cannot send faster, whatever its congestion
+# control. This policer is only a BACKSTOP: it drops packets after they crossed the provider's
+# network (where the DDoS filter counts them), and a sender that does not back off on loss (BBR)
+# keeps sending - plus retransmissions. Firedancer's own traffic (AF_XDP) is handled before tc and
+# is not affected; the snapshot download, RPC and SSH (kernel TCP) are, and so is an Agave
+# standby's validator traffic (kernel UDP): keep the cap well above a few Gbit/s.
 if [ -n "${MAX_RX_MBIT:-}" ]; then
   burst_kb=$(( MAX_RX_MBIT * 125 / 100 ))   # ~10 ms at the rate, in KB
   # a unit, not just a tc call: tc settings vanish on reboot, and a rebooted standby downloads a
@@ -195,6 +199,16 @@ UNIT
     || fail "could not apply the incoming rate cap (tc)"
   log "incoming traffic on $IFACE capped at ${MAX_RX_MBIT} Mbit/s (tc ingress policer, ods-rx-limit.service: also after reboots)"
 fi
+
+# TCP receive buffer: 128 MB for fast snapshot downloads - unless incoming traffic is capped. A
+# buffer that large lets a sender burst at line rate for many ms, which a provider's DDoS detector
+# may flag although the average stays under the cap; Firedancer's own snapshot download (no rate
+# limit of its own) is then bounded by the default-sized 6 MB buffer.
+install_rmem(){
+  if [ -n "${MAX_RX_MBIT:-}" ]; then
+    printf '%s\n' "# ods: incoming traffic capped (STANDBY_MAX_RX_MBIT): normal-sized TCP receive buffer, no long bursts" \
+      "net.ipv4.tcp_rmem = 4096 131072 6291456" > /etc/sysctl.d/60-ods-tcp-rmem.conf; chmod 644 /etc/sysctl.d/60-ods-tcp-rmem.conf
+  else install -m 644 60-ods-tcp-rmem.conf /etc/sysctl.d/; fi; }
 
 # ------------------------------------------------------------------ 6. disks
 # "free:DISK:START:SECTORS" -> append ONE partition exactly there, print its device path
@@ -257,7 +271,7 @@ ver=$($AG/active/agave-validator --version 2>&1 | head -1 || true)
 install -m 755 node/ods-node /opt/ods-node/ods-node
 install -m 644 node/primary-agave.sh node/node.env /opt/ods-node/
 ln -sfn /opt/ods-node/ods-node /usr/local/sbin/ods-node
-install -m 644 60-ods-tcp-rmem.conf 60-agave.conf /etc/sysctl.d/; sysctl -q -p /etc/sysctl.d/60-ods-tcp-rmem.conf -p /etc/sysctl.d/60-agave.conf
+install_rmem; install -m 644 60-agave.conf /etc/sysctl.d/; sysctl -q -p /etc/sysctl.d/60-ods-tcp-rmem.conf -p /etc/sysctl.d/60-agave.conf
 J=/home/$FD_USER/standby-identity.json
 if [ ! -e "$J" ]; then
   $AG/active/solana-keygen new --no-bip39-passphrase --silent --force -o /root/ods-junk.json >/dev/null
@@ -282,8 +296,26 @@ fetch_snap(){ local base=$1 kind=$2 url name
   if [ "$kind" = incremental-snapshot ]; then local full; full=$(ls "$L"/snapshot-*.tar.* 2>/dev/null | sed -E 's@.*/snapshot-([0-9]+)-.*@\1@' | sort -n | tail -1)
     [[ "$name" == incremental-snapshot-"$full"-* ]] || { log "incremental $name is not for the full snapshot at slot $full: skipped (the validator catches up from the full one)"; return 1; }; fi
   [ -e "$L/$name" ] && return 0
-  log "downloading $name from $base"
-  curl -fsS --retry 3 --speed-limit 10000000 --speed-time 60 -o "$L/$name.part" "$url" && mv "$L/$name.part" "$L/$name" && chown "$FD_USER:$FD_USER" "$L/$name"; }
+  if [ -n "$DL_RATE" ]; then
+    # The receive buffer bounds what the sender may have in flight, i.e. its longest burst at line
+    # rate. A provider's detector can flag such bursts although the average stays under the cap
+    # (seen: 16.8 Gbit/s flagged, 0 policer drops at 10 Gbit/s, with a 128 MB buffer). Size it to
+    # ~2 round trips at the download rate (Linux advertises about half the buffer): enough for the
+    # rate, and no long bursts. Between 1 and 16 MB.
+    local rtt win
+    # RTT = TCP connect time (time_connect counts the DNS lookup too)
+    rtt=$(curl -s -m 10 -r 0-0 -o /dev/null -w '%{time_namelookup} %{time_connect}' "$url" 2>/dev/null | awk '{ printf "%.4f", $2 - $1 }')
+    win=$(awk -v r="$DL_RATE" -v t="${rtt:-0}" 'BEGIN { w = int(4 * r * t); if (w < 1048576) w = 1048576; if (w > 16777216) w = 16777216; print w }')
+    sysctl -q -w net.ipv4.tcp_rmem="4096 131072 $win"
+    log "receive buffer for this download: $((win / 1024)) KB (RTT ${rtt}s)"
+  fi
+  log "downloading $name from $base${DL_RATE:+ (at most $((DL_RATE * 8 / 1000000)) Mbit/s)}"
+  # --speed-limit is a MINIMUM (give up on a stalled source); --limit-rate the maximum
+  curl -fsS --retry 3 ${DL_RATE:+--limit-rate "$DL_RATE"} --speed-limit 10000000 --speed-time 60 -o "$L/$name.part" "$url" \
+    && mv "$L/$name.part" "$L/$name" && chown "$FD_USER:$FD_USER" "$L/$name"; }
+# With a cap: download at 60% of it (bytes/s), with a receive buffer sized per download (below).
+DL_RATE=""
+[ -n "${MAX_RX_MBIT:-}" ] && DL_RATE=$(( MAX_RX_MBIT * 125000 * 6 / 10 ))
 snap=0
 if ls "$L"/snapshot-*.tar.* >/dev/null 2>&1; then snap=1
 else
@@ -293,7 +325,12 @@ else
     rm -f "$L"/*.part; log "snapshot download from $u failed"
   done < config/snapshot-urls
 fi
+[ -n "${MAX_RX_MBIT:-}" ] && sysctl -q -p /etc/sysctl.d/60-ods-tcp-rmem.conf   # the download is over
 if [ $snap = 1 ]; then grep -qx -- --no-snapshot-fetch /etc/agave/standby.args || echo --no-snapshot-fetch >> /etc/agave/standby.args
+elif [ -n "${MAX_RX_MBIT:-}" ]; then
+  # the validator's own download has no rate limit: under a cap that is exactly what gets the
+  # server null-routed. Stop here instead.
+  fail "no snapshot URL worked, and with STANDBY_MAX_RX_MBIT set the validator must not download one itself (no rate limit): check STANDBY_SNAPSHOT_URLS"
 else sed -i '/^--no-snapshot-fetch$/d' /etc/agave/standby.args; log "no local snapshot: the validator fetches one itself"; fi
 cat > $AG/standby-validator.sh <<'SH'
 #!/bin/bash
@@ -340,7 +377,7 @@ case "$ver" in *"$(cut -d- -f2 bin/release | tr -d v)"*) ;; *) fail "binary vers
 sed -e "s#@IFACE@#$IFACE#" config/standby.toml.in > /etc/firedancer/standby.toml
 localize toml /etc/firedancer/standby.toml || fail "cannot localize the regional endpoints"
 printf "FD_CONFIG=/etc/firedancer/standby.toml\nFD_CONFIGURE_STAGES=%s\n" "$CONFIGURE_STAGES" > /etc/default/firedancer
-install -m 644 60-ods-tcp-rmem.conf /etc/sysctl.d/; sysctl -q -p /etc/sysctl.d/60-ods-tcp-rmem.conf
+install_rmem; sysctl -q -p /etc/sysctl.d/60-ods-tcp-rmem.conf
 J=/home/$FD_USER/standby-identity.json
 if [ ! -e "$J" ]; then (cd /tmp && rm -f identity && /opt/firedancer/bin/firedancer keys new identity --config /etc/firedancer/standby.toml >/dev/null 2>&1); install -m 600 -o "$FD_USER" -g "$FD_USER" /tmp/identity "$J"; shred -u /tmp/identity; fi
 JUNK=$(cd /tmp && /opt/firedancer/bin/firedancer keys pubkey "$J" --config /etc/firedancer/standby.toml 2>/dev/null | tail -1)

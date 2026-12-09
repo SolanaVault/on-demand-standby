@@ -133,8 +133,18 @@ STANDBY_EXTRA_SSH_SOURCES=
 STANDBY_DROP_MULTICAST=1
 # Cap incoming traffic on the standby (Mbit/s), from before its snapshot download on. Some providers'
 # DDoS filters treat a 10+ Gbit/s snapshot download as an attack and null-route the server (seen on
-# Cherry: 14 Gbit/s flagged). Firedancer's validator traffic (AF_XDP) is not affected; an Agave
-# standby's is (kernel UDP), so don't go below a few Gbit/s. Empty = no cap.
+# Cherry: 14 and 16.8 Gbit/s flagged). Set it to the provider's threshold. Then:
+#  - ods downloads the snapshot at 60% of the cap, limited on the receiving side (curl --limit-rate,
+#    with a normal-sized TCP buffer meanwhile): the sender cannot send faster, whatever its
+#    congestion control;
+#  - an Agave standby must get its snapshot from STANDBY_SNAPSHOT_URLS (or the snapshot sources ods
+#    finds): if none works, the setup stops instead of letting the validator download one at full
+#    speed;
+#  - a tc policer on the interface is a backstop only (it drops what already crossed the
+#    provider's network). It also polices an Agave standby's validator traffic (kernel UDP), so
+#    don't go below a few Gbit/s; Firedancer's (AF_XDP) is not affected.
+# A Firedancer standby downloads its snapshot itself, without a rate limit: there only the policer
+# applies. Empty = no cap.
 #STANDBY_MAX_RX_MBIT=10000
 
 # ---------------------------------------------------------------- timing / safety
@@ -144,6 +154,12 @@ DELIVERY_MAX_S=2700
 CATCHUP_MAX_S=3600
 # Restarts of a standby whose validator systemd stopped (start limit) while catching up.
 CATCHUP_RESTARTS=3
+# A standby without SSH this many seconds in a row during setup or catch-up (e.g. null-routed by the
+# provider's DDoS filter) is deleted, with an alert, and the next candidate is tried. The staked key
+# is not on it yet at that point.
+DARK_MAX_S=120
+# At most this many servers rented per `ods up` / `ods failover` (failed ones are deleted).
+STANDBY_MAX_TRIES=3
 # Lag threshold (slots) vs public RPC for "caught up" before a swap. Firedancer's
 # replay_reset_slot and Agave's finalized slot are normally 0-20 behind the RPC tip.
 SWAP_MAX_LAG=30

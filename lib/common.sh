@@ -57,6 +57,9 @@ ods_load_config(){
   REGIONAL_ENDPOINTS=${REGIONAL_ENDPOINTS:-$ODS_ROOT/config/regional-endpoints.conf}
   MAX_PRICE_PER_HOUR=${MAX_PRICE_PER_HOUR:-3.0}; USD_TO_EUR=${USD_TO_EUR:-0.92}
   DELIVERY_MAX_S=${DELIVERY_MAX_S:-2700}; CATCHUP_MAX_S=${CATCHUP_MAX_S:-3600}; SETUP_MAX_S=${SETUP_MAX_S:-7200}; SWAP_MAX_LAG=${SWAP_MAX_LAG:-30}
+  # a standby without SSH this long during setup/catch-up is lost (deleted; next candidate), and at
+  # most this many servers are rented per `ods up`
+  DARK_MAX_S=${DARK_MAX_S:-120}; STANDBY_MAX_TRIES=${STANDBY_MAX_TRIES:-3}
   WATCHDOG_ALERT_AFTER_H=${WATCHDOG_ALERT_AFTER_H:-3}; WATCHDOG_DELETE_AFTER_H=${WATCHDOG_DELETE_AFTER_H:-6}
   PUBLIC_RPCS=${PUBLIC_RPCS:-https://api.mainnet-beta.solana.com}
   ALERT_CMD=${ALERT_CMD:-logger -t ods}
@@ -64,7 +67,7 @@ ods_load_config(){
   [[ -z "${STANDBY_MAX_RX_MBIT:-}" || "$STANDBY_MAX_RX_MBIT" =~ ^[1-9][0-9]*$ ]] || { echo "STANDBY_MAX_RX_MBIT must be a whole number of Mbit/s" >&2; exit 2; }
   mkdir -p "$ODS_STATE_DIR"; chmod 700 "$ODS_STATE_DIR"
   [[ "$STAKED_PUBKEY" =~ ^[1-9A-HJ-NP-Za-km-z]{32,44}$ ]] || { echo "STAKED_PUBKEY is not a base58 pubkey" >&2; exit 2; }
-  [[ "$SWAP_MAX_LAG" =~ ^[0-9]+$ && "$DELIVERY_MAX_S" =~ ^[0-9]+$ && "$CATCHUP_MAX_S" =~ ^[0-9]+$ && "$FD_FAILOVER_TUNNEL_PORT" =~ ^[0-9]+$ && "$FD_PROMOTE_TIMEOUT" =~ ^[0-9]+$ ]] || { echo "numeric settings must be integers" >&2; exit 2; }
+  [[ "$SWAP_MAX_LAG" =~ ^[0-9]+$ && "$DELIVERY_MAX_S" =~ ^[0-9]+$ && "$CATCHUP_MAX_S" =~ ^[0-9]+$ && "$FD_FAILOVER_TUNNEL_PORT" =~ ^[0-9]+$ && "$FD_PROMOTE_TIMEOUT" =~ ^[0-9]+$ && "$DARK_MAX_S" =~ ^[0-9]+$ && "$STANDBY_MAX_TRIES" =~ ^[1-9][0-9]*$ ]] || { echo "numeric settings must be integers" >&2; exit 2; }
   # shellcheck source=primary-firedancer.sh
   . "$ODS_ROOT/lib/primary-$PRIMARY_CLIENT.sh"
   p_load_config        # primary adapter: validates its settings, sets P_* (+ STANDBY_FD_* for a Firedancer primary)
@@ -85,6 +88,11 @@ ods_lock_or_exit(){
   touch "$ODS_STATE_DIR/lock"; export ODS_LOCK_HELD=1
 }
 
+# ask on the terminal itself (read -p would print to stderr, which callers may have redirected)
+ask_yes(){ local a=""
+  { printf '  >>> %s [yes/NO] ' "$*" > /dev/tty; } 2>/dev/null || return 1
+  IFS= read -r a < /dev/tty || return 1
+  [ "$a" = yes ]; }
 say(){ printf '[%s] %s\n' "$(date -u +%T)" "$*" | tee -a "$ODS_LOG" >&2; }
 # ALERT_CMD runs as its own program (env), never as a builtin or function inside ods: ods may read
 # the staked key, the alert command must not be able to.

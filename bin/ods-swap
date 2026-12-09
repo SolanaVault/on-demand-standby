@@ -64,7 +64,7 @@ ok(){ printf '  OK %s\n' "$*"; }
 refuse(){ say "REFUSED (nothing changed): $*"; alert "swap refused (nothing changed): $*"; exit $EX_REFUSED; }
 run(){ if ((DRY)); then printf '  DRY-RUN would run:'; printf ' %q' "$@"; echo; else "$@"; fi; }
 # all questions are asked BEFORE the first identity change; afterwards nothing waits for a human
-confirm(){ ((YES||DRY)) && return 0; local a=""; read -r -p "  >>> $* [yes/NO] " a </dev/tty 2>/dev/null; [ "$a" = yes ] || refuse "not confirmed"; }
+confirm(){ ((YES||DRY)) && return 0; ask_yes "$*" || refuse "not confirmed"; }
 sb(){ sshs "$HOST" "$@" </dev/null; }
 
 # The staked key goes only to the standby ods rented itself: the server in ods's state file (from

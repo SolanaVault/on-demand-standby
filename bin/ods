@@ -102,9 +102,18 @@ safe_to_delete(){ local ip=$1 st i
   st=$(standby_state "$ip"); [ "$st" = junk ]; }
 
 # ------------------------------------------------------------------ up / down
+# A standby that stops answering during setup or catch-up is lost - typically the provider's DDoS
+# filter null-routed it. Nothing of value is on it then: the staked key only moves after provision.
+reachable(){ SSHS_TIMEOUT=20 sshs "$1" true </dev/null >/dev/null 2>&1; }
+# unreachable for DARK_MAX_S in a row (checked every 15 s)?
+gone_dark(){ local ip=$1 t0; t0=$(date +%s)
+  while ! reachable "$ip"; do (( $(date +%s)-t0 >= DARK_MAX_S )) && return 0; sleep 15; done; return 1; }
+went_dark(){ alert "standby $1 went dark $2 (no SSH for ${DARK_MAX_S}s: provider block, e.g. a DDoS null-route?) - deleting it"; }
+
 # Bring a created server to a caught-up standby. Prints its IP. Returns 2 when it failed BEFORE
-# anything was set up (not delivered, upload, hardware check, firewall): the caller deletes it and
-# tries the next candidate. Later failures die and leave the server for inspection.
+# anything was set up (not delivered, upload, hardware check, firewall), 3 when it went dark during
+# setup or catch-up: the caller deletes it and tries the next candidate. Other failures die and
+# leave the server for inspection.
 # Safe to run again on a server it already set up (`ods setup`): every stage is re-runnable.
 provision(){ local prov=$1 id=$2 plan=$3 region=$4 t0=$5 pip=$6 s ip="" w=0
   while :; do
@@ -128,15 +137,33 @@ provision(){ local prov=$1 id=$2 plan=$3 region=$4 t0=$5 pip=$6 s ip="" w=0
   # firewall FIRST, then confirm it with a NEW login right away (the box rolls it back after 3 min otherwise)
   init --firewall | grep -E '^\[|^RESULT' | tee >(cat >&2) | grep '^RESULT {"ok":true' >/dev/null || { say "firewall stage failed"; return 2; }
   sshs "$ip" "touch /run/ods-fw-ok" </dev/null || die "cannot SSH after loading the firewall (it rolls back in 3 min); server $prov $id left for inspection"
-  init --setup | grep -E '^\[|^RESULT' | tee >(cat >&2) | grep '^RESULT {"ok":true' >/dev/null \
-    || die "standby setup failed on $ip (left for inspection; fix, then: ods setup | or delete: ods down)"
+  # the setup downloads the snapshot: watch the standby from a second connection meanwhile; a
+  # null-routed one can otherwise hold this connection until SETUP_MAX_S
+  local out dark=""; out=$(mktemp)
+  ( init --setup | grep --line-buffered -E '^\[|^RESULT' | tee "$out" >&2 ) & local spid=$!
+  while kill -0 "$spid" 2>/dev/null; do
+    sleep 20; kill -0 "$spid" 2>/dev/null || break
+    if reachable "$ip"; then dark=""; continue; fi
+    dark=${dark:-$(date +%s)}
+    if (( $(date +%s)-dark >= DARK_MAX_S )); then kill_tree "$spid"; wait "$spid" 2>/dev/null; rm -f "$out"
+      went_dark "$ip" "during setup"; return 3; fi
+  done
+  wait "$spid" 2>/dev/null
+  if ! grep -q '^RESULT {"ok":true' "$out"; then rm -f "$out"
+    gone_dark "$ip" && { went_dark "$ip" "during setup"; return 3; }
+    die "standby setup failed on $ip (left for inspection; fix, then: ods setup | or delete: ods down)"; fi
+  rm -f "$out"
   say "waiting for the standby to catch up"
   # A start can fail for reasons outside the box (snapshot source stalls, entrypoints do not
   # answer) until systemd's start limit stops the unit. The standby holds only its junk identity
   # here, so restarting it is safe; give up after CATCHUP_RESTARTS restarts.
-  local kicks=0
+  local kicks=0 dark=""
   until s_caught_up "$ip" </dev/null 2>/dev/null; do
     sleep 15; w=$((w+15)); ((w>CATCHUP_MAX_S)) && die "standby $ip did not catch up in $((CATCHUP_MAX_S/60)) min (left running: ods down)"
+    if reachable "$ip"; then dark=""; else
+      dark=${dark:-$(date +%s)}
+      (( $(date +%s)-dark >= DARK_MAX_S )) && { went_dark "$ip" "while catching up"; return 3; }
+      continue; fi
     if [ "$(sshs "$ip" "systemctl is-failed $S_UNIT" </dev/null 2>/dev/null)" = failed ]; then
       ((kicks>=${CATCHUP_RESTARTS:-3})) && die "standby $S_UNIT on $ip failed again after $kicks restarts (left for inspection: ods down)"
       kicks=$((kicks+1)); say "standby $S_UNIT stopped by systemd (start limit) - restart $kicks/${CATCHUP_RESTARTS:-3}"
@@ -153,7 +180,7 @@ setup_recorded(){
   local pip; pip=$(primary_ip); valid_ip "$pip" || die "cannot determine this primary's public IP"
   bundle
   provision "$(state_get provider)" "$(state_get id)" "$(state_get plan)" "$(state_get region)" "$(state_get created)" "$pip" \
-    || die "setup of the recorded server failed (see above); it is kept: ods down to delete"; }
+    || die "setup of the recorded server failed or it went dark (see above); it is kept: ods down to delete"; }
 
 up(){
   if [ -s "$ODS_STATE" ]; then
@@ -165,7 +192,7 @@ up(){
     rm -f "$ODS_STATE"
   fi
   bundle
-  local cands prov plan region price id t0 ip="" tc pip rc
+  local cands prov plan region price id t0 ip="" tc pip rc tries=0
   pip=$(primary_ip); valid_ip "$pip" || die "cannot determine this primary's public IP"
   if [ -n "${PLAN:-}" ]; then cands=$(ANY=1 stock_lines | awk -v p="$PLAN" -v r="${REGION:-}" '$2==p && (r=="" || $3==r)')
   else cands=$(stock_lines); fi
@@ -181,8 +208,15 @@ up(){
     say "created $prov server $id; waiting for delivery"
     rc=0; ip=$(provision "$prov" "$id" "$plan" "$region" "$t0" "$pip") || rc=$?
     [ $rc = 0 ] && { echo "$ip"; return 0; }
-    [ $rc = 2 ] || exit $rc                     # failed during setup: server left for inspection
-    say "-> deleting, next candidate"; destroy_verified "$prov" "$id" </dev/null && rm -f "$ODS_STATE"
+    [ $rc = 2 ] || [ $rc = 3 ] || exit $rc      # failed during setup: server left for inspection
+    tries=$((tries+1))
+    say "-> deleting $prov $id"
+    destroy_verified "$prov" "$id" </dev/null || die "could not delete $prov $id; stopping here (no further servers rented)"
+    local dip; dip=$(state_get ip); valid_ip "$dip" && ssh-keygen -q -R "$dip" -f "$ODS_KNOWN_HOSTS" >/dev/null 2>&1
+    rm -f "$ODS_STATE" "$ODS_STATE_DIR/known_hosts.$prov-$id"
+    (( tries >= STANDBY_MAX_TRIES )) && die "gave up after $tries rented servers failed (STANDBY_MAX_TRIES)"
+    [ $rc = 3 ] && alert "retrying with the next candidate ($tries/$STANDBY_MAX_TRIES servers tried)"
+    say "next candidate"
   done 3<<< "$cands"
   die "all candidates failed"
 }
@@ -225,7 +259,7 @@ failover(){
   [ "$(p_id)" = "$STAKED_PUBKEY" ] || die "this primary is not running the staked identity - nothing to fail over"
   [ -s "$ODS_STATE" ] && die "a standby is already recorded ($(state_get ip)) - check: ods status"
   local why; why=$(p_preflight) || die "not ready for a failover: $why"
-  [ "${YES:-0}" = 1 ] || { local a=""; read -r -p "  >>> rent a standby and move the STAKED identity to it? [yes/NO] " a </dev/tty 2>/dev/null || die "no terminal to confirm on: run it in a terminal, or pass --yes"; [ "$a" = yes ] || die "not confirmed"; }
+  [ "${YES:-0}" = 1 ] || { ask_yes "rent a standby and move the STAKED identity to it?" || die "not confirmed (or no terminal to confirm on: run it in a terminal, or pass --yes)"; }
   local ip rc
   trap 'trap "" INT HUP TERM; say "interrupted before the swap: deleting the standby"; [ -s "$ODS_STATE" ] && down; exit 130' INT HUP TERM
   ip=$(up) || { [ -s "$ODS_STATE" ] && down; exit 1; }
