@@ -1,0 +1,5 @@
+[Unit]
+Description=ods restake: primary restarted on its junk key while it voted -> back to staked (AUTO_RESTAKE=1)
+[Service]
+Type=oneshot
+ExecStart=/opt/ods/bin/ods restake

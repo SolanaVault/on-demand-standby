@@ -1,0 +1,8 @@
+[Unit]
+Description=Run ods restake every minute (does nothing unless AUTO_RESTAKE=1)
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=5s
+[Install]
+WantedBy=timers.target

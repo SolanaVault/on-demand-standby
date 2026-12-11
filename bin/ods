@@ -18,6 +18,7 @@
 #   ods setup                       (re)run the setup on the recorded server (after a fix)
 #   ods qualify-queue [--max N]     qualify every unqualified in-stock type (N per run)
 #   ods watchdog                    (timer) alert on / delete forgotten standbys
+#   ods restake                     (timer, AUTO_RESTAKE=1) primary restarted while voting -> staked again
 #
 # Safety model: see SAFETY.md. The staked key only moves inside ods-swap.
 set -uo pipefail
@@ -361,6 +362,57 @@ watchdog(){
   done 3<<< "$tagged"
 }
 
+# ------------------------------------------------------------------ auto-restake (AUTO_RESTAKE=1, timer)
+# The primary boots on its junk key (invariant 1). After a crash / restart WHILE IT VOTED it would
+# stay junk until someone switches it by hand. With AUTO_RESTAKE=1 it switches itself back to the
+# staked key with its own vote history, only when ALL of these hold (anything unknown = do nothing):
+#  - no standby is recorded and no other ods operation runs (lock)
+#  - the primary positively runs its junk key, and the staked key is unsealed (svi, in RAM)
+#  - it went junk by a restart, not by a switch: vote_history-<staked>.bin exists and is newer than
+#    its .bak (a set-identity away from the staked key renames the .bin to .bak)
+#  - it has caught up (lag <= SWAP_MAX_LAG), and nobody votes: the vote account's lastVote is
+#    >= AUTO_RESTAKE_QUIET_SLOTS behind the cluster and does not move for 20 s
+#  - $ODS_STATE_DIR/no-restake does not exist (touch it to keep the primary on junk)
+# One attempt per validator process (PID): a failure alerts and is never retried automatically.
+restake(){
+  [ "${AUTO_RESTAKE:-0}" = 1 ] && [ "$PRIMARY_CLIENT" = firedancer ] || return 0
+  [ -e "$ODS_STATE_DIR/no-restake" ] && return 0
+  [ -s "$ODS_STATE" ] && return 0                 # a standby exists: failover/failback own the identity
+  local id junk pid vb f a b c n tried=$ODS_STATE_DIR/restake.pid
+  id=$(p_id); [[ "$id" =~ ^$B58$ ]] && [ "$id" != "$STAKED_PUBKEY" ] || return 0   # staked / unknown: nothing to do
+  junk=$(keypub_local "$P_JUNK_KEY"); [[ "$junk" =~ ^$B58$ ]] && [ "$id" = "$junk" ] || return 0   # only its OWN junk key
+  pid=$(p_pid); [[ "$pid" =~ ^[0-9]+$ ]] || return 0
+  [ "$(cat "$tried" 2>/dev/null)" = "$pid" ] && return 0
+  vb=$P_VH_DIR/vote_history-$STAKED_PUBKEY.bin
+  [ -s "$vb" ] || return 0                          # switched away on purpose (or never voted here)
+  [ -e "$vb.bak" ] && ! [ "$vb" -nt "$vb.bak" ] && return 0
+  (( $(lag_of "$(p_slot)") <= SWAP_MAX_LAG )) || return 0   # still catching up: next run
+  if [ ! -s "$PRIMARY_STAKED_KEY" ]; then
+    [ "$(cat "$tried.sealed" 2>/dev/null)" = "$pid" ] || { echo "$pid" > "$tried.sealed"
+      alert "auto-restake: primary restarted on its junk key and caught up, but the staked key is sealed - run: sudo svi unseal identity (it then switches back within a minute)"; }
+    return 0; fi
+  # nobody votes: lastVote far behind the cluster and not moving
+  read -r n a < <(vote_state | awk '$1=="current"||$1=="delinquent"{print $2, $3; exit}')
+  [ "$n" = "$STAKED_PUBKEY" ] && [[ "$a" =~ ^[0-9]+$ ]] || return 0
+  c=$(cluster_slot) && [[ "$c" =~ ^[0-9]+$ ]] && (( c - a >= AUTO_RESTAKE_QUIET_SLOTS )) || return 0
+  sleep 20
+  read -r n b < <(vote_state | awk '$1=="current"||$1=="delinquent"{print $2, $3; exit}')
+  [ "$b" = "$a" ] || return 0
+  [ "$(p_id)" = "$junk" ] && [ "$(p_pid)" = "$pid" ] && p_no_setid || return 0
+  echo "$pid" > "$tried"                            # from here on: one attempt only
+  f=$P_VH_DIR/vh-restake-$(date +%s).bin
+  cp -p "$vb" "$f" && chown "$P_OWNER:$P_GROUP" "$f" || { rm -f "$f"; alert "auto-restake: cannot copy $vb - NOT switching; nobody votes: $(p_setid_hint "--vote-history-file <copy of $vb> $PRIMARY_STAKED_KEY")"; return 1; }
+  say "auto-restake: primary runs junk after a restart, caught up, no votes for $((c-a)) slots -> STAKED with its own vote history"
+  p_prepare_staked && p_setid --vote-history-file "$f" "$PRIMARY_STAKED_KEY"; local rc=$?
+  rm -f "$f"
+  for _ in 1 2 3; do [ "$(p_id)" = "$STAKED_PUBKEY" ] && break; sleep 3; done
+  if [ "$(p_id)" != "$STAKED_PUBKEY" ]; then
+    alert "auto-restake FAILED (rc $rc): primary reports $(p_id), NOBODY IS VOTING - switch by hand: $(p_setid_hint "--vote-history-file <copy of $vb> $PRIMARY_STAKED_KEY")"; return 1; fi
+  for _ in 1 2 3 4 5 6; do sleep 10; read -r n b < <(vote_state | awk '$1=="current"{print $2, $3; exit}')
+    [[ "$b" =~ ^[0-9]+$ ]] && (( b > a )) && { alert "auto-restake: primary restarted on its junk key, switched back to STAKED, votes advancing (lastVote $b)"; return 0; }; done
+  alert "auto-restake: primary switched back to STAKED but no votes seen on chain within 60 s - CHECK IT"; return 1
+}
+
 # ------------------------------------------------------------------ doctor (changes nothing)
 # the primary's own regional endpoints, measured from this primary (a warning, not a failure:
 # it costs latency, not safety). Same measurement the standby uses to choose its endpoints.
@@ -398,6 +450,13 @@ doctor(){
       on_ram "$("${p}_token_file")" || { echo "  FAIL $p API token is plaintext on disk ($("${p}_token_file")): svi seal --secret $("${p}_secret") FILE --remove-plaintext, then drop the *_FILE line from $ODS_CONF"; bad=1; }
     fi
   done
+  if [ "${AUTO_RESTAKE:-0}" = 1 ]; then
+    chk "AUTO_RESTAKE=1: Firedancer primary" test "$PRIMARY_CLIENT" = firedancer
+    chk "AUTO_RESTAKE=1: VOTE_PUBKEY set (no votes on chain = the only proof nobody else votes)" test -n "${VOTE_PUBKEY:-}"
+    chk "AUTO_RESTAKE=1: ods-restake.timer active" systemctl is-active --quiet ods-restake.timer
+    [ -e "$ODS_STATE_DIR/no-restake" ] && echo "  info auto-restake paused ($ODS_STATE_DIR/no-restake exists)"
+    [ -s "$PRIMARY_STAKED_KEY" ] || echo "  info staked key sealed: auto-restake works only after a validator restart, not after a reboot (unseal first)"
+  fi
   [ -s "$ODS_STATE" ] && echo "  info a standby is recorded in $ODS_STATE: $(cat "$ODS_STATE")"
   echo "  info qualified candidates in stock now:"; stock_lines | sed 's/^/         /'
   return $bad
@@ -409,8 +468,8 @@ while [ $# -gt 0 ]; do case "$1" in
   --yes) YES=1;; --wait) WAIT=1;; --any) ANY=1;; --force) FORCE=1;; --plan) PLAN=$2; shift;; --region) REGION=$2; shift;;
   --max) MAX_N=$2; shift;; --) shift; break;; *) break;; esac; shift; done
 case "$CMD" in
-  ""|-h|--help|help) sed -n 2,19p "$0"; exit 0 ;;
-  watchdog) [ -r "$ODS_CONF" ] || exit 0 ;;            # timer before configuration: nothing to do
+  ""|-h|--help|help) sed -n 2,20p "$0"; exit 0 ;;
+  watchdog|restake) [ -r "$ODS_CONF" ] || exit 0 ;;    # timer before configuration: nothing to do
 esac
 ods_load_config
 case "$CMD" in   # secrets this operation needs (svi asks once on a terminal; otherwise: stop with a hint)
@@ -424,6 +483,8 @@ case "$CMD" in
             if ! flock -n 9; then   # an operation runs; only complain if it runs suspiciously long
               (( $(date +%s) - $(stat -c %Y "$ODS_STATE_DIR/lock") > 3*3600 )) && alert "ods lock held for more than 3 h - check for a stuck operation"
               exit 0; fi; export ODS_LOCK_HELD=1 ;;
+  restake) [ "${AUTO_RESTAKE:-0}" = 1 ] || exit 0
+           exec 9>>"$ODS_STATE_DIR/lock"; flock -n 9 || exit 0; export ODS_LOCK_HELD=1 ;;
 esac
 case "$CMD" in
   doctor) doctor ;;
@@ -438,5 +499,6 @@ case "$CMD" in
   setup) setup_recorded ;;
   qualify-queue) qualify_queue ;;
   watchdog) watchdog ;;
-  *) sed -n 2,19p "$0"; exit 2 ;;
+  restake) restake ;;
+  *) sed -n 2,20p "$0"; exit 2 ;;
 esac

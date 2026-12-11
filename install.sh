@@ -22,5 +22,6 @@ ln -sfn /opt/ods/bin/ods-fd-junk-vh /usr/local/sbin/ods-fd-junk-vh   # Firedance
 install -m 644 "$SRC"/systemd/*.service "$SRC"/systemd/*.timer /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable -q --now ods-watchdog.timer
+systemctl enable -q --now ods-restake.timer    # does nothing unless AUTO_RESTAKE=1 in ods.conf
 echo "installed. Next: edit /etc/ods/ods.conf, put your Cherry API token in the token file, then run: ods doctor"
 echo "optional: systemctl enable --now ods-qualify.timer   (qualifies one new server type per day when in stock)"

@@ -13,6 +13,8 @@ how the tooling prevents that, what it was tested against, and where the remaini
    `ExecStartPre` (see "Lessons"): after a swap junk → staked the junk key's vote history is
    renamed to `.bak`, and votor refuses to boot on the junk key without it. The standby unit does
    this; on the primary, `ods doctor` checks the unit and fails without it.
+   The one, opt-in exception after the boot: `AUTO_RESTAKE=1` switches a Firedancer primary that
+   restarted *while it voted* back to the staked key at runtime (see "Auto-restake").
 2. **Act only on positive knowledge.** A node's identity is classified as *staked*, *junk* (its
    own known junk public key), *other* or *unknown*. Unknown (SSH failure, CLI error, empty output)
    never counts as "not staked": the script stops and alerts with the actual state instead.
@@ -55,6 +57,29 @@ how the tooling prevents that, what it was tested against, and where the remaini
     `failover` does not tell you to take the primary down.
 12. **Both nodes staked is detected and alerted** by `status`, `failback` and the watchdog (e.g. the
     primary was restarted with the staked key in its config during maintenance).
+
+## Auto-restake (`AUTO_RESTAKE=1`, Firedancer primary)
+
+Without it, a primary that restarts while it votes (crash, OOM, needrestart after an upgrade)
+comes back on its junk key and stays there until someone switches it by hand. `ods-restake.timer`
+(every minute, `ods restake`) switches it back with `set-identity --vote-history-file <copy of
+its own vote_history-<STAKED>.bin>` only when **all** of these hold; anything unknown = nothing:
+
+- no standby is recorded and no other ods operation holds the lock; `/var/lib/ods/no-restake`
+  does not exist (touch it to keep the primary on junk, e.g. for maintenance);
+- the primary positively reports **its own** junk key (not "other", not unknown);
+- it went junk by a **restart, not a switch**: `vote_history-<STAKED>.bin` exists and is newer
+  than its `.bak`. A `set-identity` away from the staked key (by hand, or by a swap) renames the
+  `.bin` to `.bak`, so a deliberate switch to junk is never undone;
+- it has caught up (lag ≤ `SWAP_MAX_LAG`);
+- **nobody votes**: the vote account's `lastVote` is ≥ `AUTO_RESTAKE_QUIET_SLOTS` (150, ~1 min)
+  behind the cluster, and has not moved 20 s later. This is the check that protects against a
+  second machine holding the key that ods does not know about;
+- the staked key is unsealed in RAM. After a **reboot** it is sealed: ods alerts once and switches
+  within a minute after `sudo svi unseal identity`.
+
+One attempt per validator process (PID). After it: votes must advance on chain within 60 s; every
+outcome is alerted, a failure is never retried automatically.
 
 ## Native Firedancer handoff (`FD_NATIVE_FAILOVER=1`): how the invariants hold
 

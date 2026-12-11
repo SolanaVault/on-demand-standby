@@ -48,6 +48,7 @@ ods_load_config(){
   REGIONAL_ENDPOINTS=${REGIONAL_ENDPOINTS:-$ODS_ROOT/config/regional-endpoints.conf}
   MAX_PRICE_PER_HOUR=${MAX_PRICE_PER_HOUR:-3.0}; USD_TO_EUR=${USD_TO_EUR:-0.92}
   DELIVERY_MAX_S=${DELIVERY_MAX_S:-2700}; CATCHUP_MAX_S=${CATCHUP_MAX_S:-3600}; SETUP_MAX_S=${SETUP_MAX_S:-7200}; SWAP_MAX_LAG=${SWAP_MAX_LAG:-30}
+  AUTO_RESTAKE=${AUTO_RESTAKE:-0}; AUTO_RESTAKE_QUIET_SLOTS=${AUTO_RESTAKE_QUIET_SLOTS:-150}
   WATCHDOG_ALERT_AFTER_H=${WATCHDOG_ALERT_AFTER_H:-3}; WATCHDOG_DELETE_AFTER_H=${WATCHDOG_DELETE_AFTER_H:-6}
   PUBLIC_RPCS=${PUBLIC_RPCS:-https://api.mainnet-beta.solana.com}
   ALERT_CMD=${ALERT_CMD:-logger -t ods}
@@ -55,7 +56,7 @@ ods_load_config(){
   [[ -z "${STANDBY_MAX_RX_MBIT:-}" || "$STANDBY_MAX_RX_MBIT" =~ ^[1-9][0-9]*$ ]] || { echo "STANDBY_MAX_RX_MBIT must be a whole number of Mbit/s" >&2; exit 2; }
   mkdir -p "$ODS_STATE_DIR"; chmod 700 "$ODS_STATE_DIR"
   [[ "$STAKED_PUBKEY" =~ ^[1-9A-HJ-NP-Za-km-z]{32,44}$ ]] || { echo "STAKED_PUBKEY is not a base58 pubkey" >&2; exit 2; }
-  [[ "$SWAP_MAX_LAG" =~ ^[0-9]+$ && "$DELIVERY_MAX_S" =~ ^[0-9]+$ && "$CATCHUP_MAX_S" =~ ^[0-9]+$ && "$FD_FAILOVER_TUNNEL_PORT" =~ ^[0-9]+$ && "$FD_PROMOTE_TIMEOUT" =~ ^[0-9]+$ ]] || { echo "numeric settings must be integers" >&2; exit 2; }
+  [[ "$SWAP_MAX_LAG" =~ ^[0-9]+$ && "$AUTO_RESTAKE_QUIET_SLOTS" =~ ^[0-9]+$ && "$DELIVERY_MAX_S" =~ ^[0-9]+$ && "$CATCHUP_MAX_S" =~ ^[0-9]+$ && "$FD_FAILOVER_TUNNEL_PORT" =~ ^[0-9]+$ && "$FD_PROMOTE_TIMEOUT" =~ ^[0-9]+$ ]] || { echo "numeric settings must be integers" >&2; exit 2; }
   # shellcheck source=primary-firedancer.sh
   . "$ODS_ROOT/lib/primary-$PRIMARY_CLIENT.sh"
   p_load_config        # primary adapter: validates its settings, sets P_* (+ STANDBY_FD_* for a Firedancer primary)
