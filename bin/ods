@@ -379,7 +379,7 @@ doctor(){
   not_staked(){ [ "$(keypub_local "$1")" != "$STAKED_PUBKEY" ]; }
   staked_ok(){ [ "$(stat -c '%U %a' "$1")" = 'root 600' ] && [ "$(keypub_local "$1")" = "$STAKED_PUBKEY" ]; }
   echo "config: $ODS_CONF (primary client: $PRIMARY_CLIENT, standby client: $STANDBY_CLIENT)"
-  chk "svi installed ($(svi version 2>/dev/null))" command -v svi
+  chk "svi installed ($(svi version 2>/dev/null))" type -P svi
   if on_ram "$PRIMARY_STAKED_KEY"; then echo "  ok   staked key is held in RAM ($PRIMARY_STAKED_KEY), sealed on disk"
   else echo "  FAIL staked key is plaintext on disk ($PRIMARY_STAKED_KEY): svi seal it (--remove-plaintext) and drop PRIMARY_STAKED_KEY from $ODS_CONF"; bad=1; fi
   if [ ! -s "$PRIMARY_STAKED_KEY" ] && svi is-sealed identity; then echo "  hint the staked key is sealed: sudo svi unseal identity"; fi

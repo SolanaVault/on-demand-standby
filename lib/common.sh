@@ -14,13 +14,18 @@ S_ACC_MNT=/mnt/ods-accounts
 S_LED_MNT=/mnt/ods-ledger
 S_STAKED_KEY=/run/ods/staked-identity.json   # tmpfs only: gone on reboot, never on disk
 
+# svi runs without ods' own exported variables (ODS_LOCK_HELD for ods-swap, ODS_SSH_MUX, ...): vkt's
+# svi preset accepts only the usual login/sudo/systemd environment and refuses svi otherwise
+# ("unexpected environment for a script"), which raised a false key-DENIED alert on every swap.
+svi(){ local v u=(); for v in $(compgen -e ODS_); do u+=(-u "$v"); done; command env "${u[@]}" svi "$@"; }
+
 ods_load_config(){
   [ -r "$ODS_CONF" ] || { echo "missing $ODS_CONF (see config/ods.conf.example)" >&2; exit 2; }
   # shellcheck disable=SC1090
   . "$ODS_CONF"
   # svi (sealed-validator-identity) keeps the staked key and the provider API tokens encrypted on
   # disk; they are in plaintext only in RAM, and the tokens only while a standby is rented.
-  command -v svi >/dev/null || { echo "ods needs svi (sealed-validator-identity): https://github.com/SolanaVault/sealed-validator-identity" >&2; exit 2; }
+  type -P svi >/dev/null || { echo "ods needs svi (sealed-validator-identity): https://github.com/SolanaVault/sealed-validator-identity" >&2; exit 2; }
   PRIMARY_STAKED_KEY=${PRIMARY_STAKED_KEY:-$(svi path identity)}
   CHERRY_SECRET=${CHERRY_SECRET:-cherry-api-token}; VULTR_SECRET=${VULTR_SECRET:-vultr-api-key}
   CHERRY_TOKEN_FILE=${CHERRY_TOKEN_FILE:-$(svi path "$CHERRY_SECRET")}
