@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Make sure a Firedancer validator can boot on its junk identity: run as ExecStartPre of its unit.
+#
+#   ods-fd-junk-vh --config TOML [--junk PUBKEY] [--staked PUBKEY] [--fd-bin BIN] [--check]
+#
+# Why: votor refuses to boot as identity X when vote_history-X.bin is missing and ANY other
+# vote_history-* file exists (fd_votor_tile.c privileged_init, FireBAM >= v26.10.8). A switch
+# AWAY from X renames vote_history-X.bin to vote_history-X.bin.bak, so after every ods swap the
+# node that went junk -> staked (the primary after a failback, the standby after a failover) has
+# no vote_history-<junk>.bin left: any later restart (crash, needrestart, reboot) crash-loops.
+#
+# Fix: before the start, if vote_history-<junk>.bin is missing, copy it from its own .bak (owner
+# and mode kept). The .bak itself stays: votor renames it by name on the next switch.
+# Only the JUNK identity's file is ever touched. The junk key never votes, so its history only has
+# to exist and parse. If the identity_key in the config is the staked key (--staked), nothing is
+# restored and the script fails: the node would boot staked (SAFETY.md invariant 1).
+#
+# --junk PUBKEY  skips reading the junk keypair (no key file access at all: use it on a primary
+#                under vkt); otherwise its pubkey comes from `firedancer keys pubkey`.
+# --check        change nothing; exit 0 if a start would succeed as far as vote history goes
+#                (restorable counts as ok), 1 if not. Prints one line either way.
+# Exit codes: 0 ok / restored, 1 cannot boot on the junk key (or refused), 2 usage/config error.
+set -uo pipefail
+CFG="" JUNK="" STAKED="" FD_BIN="" CHECK=0
+while [ $# -gt 0 ]; do case "$1" in
+  --config) CFG=${2:-}; shift;; --junk) JUNK=${2:-}; shift;; --staked) STAKED=${2:-}; shift;;
+  --fd-bin) FD_BIN=${2:-}; shift;; --check) CHECK=1;;
+  -h|--help) sed -n 2,22p "$0"; exit 0;;
+  *) echo "ods-fd-junk-vh: unknown argument $1" >&2; exit 2;; esac; shift; done
+say(){ echo "ods-fd-junk-vh: $*"; }
+[ -r "$CFG" ] || { say "cannot read config '$CFG'" >&2; exit 2; }
+
+# identity_key and vote-history dir, resolved like Firedancer (and lib/common.sh fd_toml_info)
+out=$(python3 -I - "$CFG" <<'PY'
+import sys, tomllib, shlex
+c = tomllib.load(open(sys.argv[1], 'rb'))
+name = c.get('name', 'fd1'); user = c.get('user', '')
+p = c.get('paths', {})
+sub = lambda s: s.replace('{name}', name).replace('{user}', user)
+base = sub(p.get('base', '/home/{user}/.firedancer/{name}'))
+print('KEY=' + shlex.quote(sub(p.get('identity_key', ''))))
+print('VH_DIR=' + shlex.quote(sub(p.get('vote_history', base))))
+PY
+) || { say "cannot parse $CFG" >&2; exit 2; }
+eval "$out"
+
+B58='^[1-9A-HJ-NP-Za-km-z]{32,44}$'
+if [ -z "$JUNK" ]; then
+  [ -n "$FD_BIN" ] || FD_BIN=/opt/firedancer/bin/firedancer
+  [ -n "$KEY" ] && [ -x "$FD_BIN" ] || { say "no [paths] identity_key in $CFG or no firedancer binary ($FD_BIN): pass --junk" >&2; exit 2; }
+  JUNK=$(cd /tmp && "$FD_BIN" keys pubkey "$KEY" --config "$CFG" 2>/dev/null | tail -1)
+fi
+[[ "$JUNK" =~ $B58 ]] || { say "junk pubkey unknown ('$JUNK')" >&2; exit 2; }
+if [ -n "$STAKED" ] && [ "$JUNK" = "$STAKED" ]; then
+  say "REFUSED: [paths] identity_key in $CFG is the STAKED key $STAKED - the node would boot staked; fix the config" >&2; exit 1; fi
+
+f=$VH_DIR/vote_history-$JUNK.bin
+others(){ local g; for g in "$VH_DIR"/vote_history-*; do [ -e "$g" ] && [ "$g" != "$f" ] && return 0; done; return 1; }
+if [ -e "$f" ]; then say "ok: $f present"; exit 0; fi
+if ! others; then say "ok: no vote history in $VH_DIR yet (fresh start)"; exit 0; fi
+if [ ! -s "$f.bak" ]; then
+  say "FAIL: $f is missing, other vote_history-* files exist in $VH_DIR and there is no $f.bak - votor will refuse to boot on the junk key" >&2; exit 1; fi
+if ((CHECK)); then say "ok (restorable): $f missing, would be restored from $f.bak at the next start"; exit 0; fi
+t=$VH_DIR/.ods-junk-vh.$$
+cp -p "$f.bak" "$t" && mv -f "$t" "$f" || { rm -f "$t"; say "FAIL: could not restore $f from $f.bak" >&2; exit 1; }
+say "restored $f from $f.bak (junk identity $JUNK can boot)"

@@ -18,6 +18,7 @@ K=${SSH_KEY:-/root/.ssh/id_ed25519_ods}
 [ -e "$K" ] || { ssh-keygen -q -t ed25519 -N '' -C "ods@$(hostname)" -f "$K"; echo "created SSH key $K"; }
 ln -sfn /opt/ods/bin/ods /usr/local/sbin/ods
 ln -sfn /opt/ods/bin/ods-swap /usr/local/sbin/ods-swap
+ln -sfn /opt/ods/bin/ods-fd-junk-vh /usr/local/sbin/ods-fd-junk-vh   # Firedancer primary: ExecStartPre (ods doctor)
 install -m 644 "$SRC"/systemd/*.service "$SRC"/systemd/*.timer /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable -q --now ods-watchdog.timer

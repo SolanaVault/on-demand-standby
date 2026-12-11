@@ -339,7 +339,8 @@ ver=$(/opt/firedancer/bin/firedancer --version 2>&1 || true)
 case "$ver" in *"$(cut -d- -f2 bin/release | tr -d v)"*) ;; *) fail "binary version mismatch ($ver vs $(cat bin/release))";; esac
 sed -e "s#@IFACE@#$IFACE#" config/standby.toml.in > /etc/firedancer/standby.toml
 localize toml /etc/firedancer/standby.toml || fail "cannot localize the regional endpoints"
-printf "FD_CONFIG=/etc/firedancer/standby.toml\nFD_CONFIGURE_STAGES=%s\n" "$CONFIGURE_STAGES" > /etc/default/firedancer
+printf "FD_CONFIG=/etc/firedancer/standby.toml\nFD_CONFIGURE_STAGES=%s\nSTAKED_PUBKEY=%s\n" "$CONFIGURE_STAGES" "$STAKED_PUBKEY" > /etc/default/firedancer
+install -m 755 bin/ods-fd-junk-vh /usr/local/sbin/ods-fd-junk-vh   # ExecStartPre of firedancer.service
 install -m 644 60-ods-tcp-rmem.conf /etc/sysctl.d/; sysctl -q -p /etc/sysctl.d/60-ods-tcp-rmem.conf
 J=/home/$FD_USER/standby-identity.json
 if [ ! -e "$J" ]; then (cd /tmp && rm -f identity && /opt/firedancer/bin/firedancer keys new identity --config /etc/firedancer/standby.toml >/dev/null 2>&1); install -m 600 -o "$FD_USER" -g "$FD_USER" /tmp/identity "$J"; shred -u /tmp/identity; fi

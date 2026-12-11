@@ -86,6 +86,7 @@ s_bundle(){ local d=$1 real rel
   install -m 755 "$real" "$d/bin/firedancer"; echo "$rel" > "$d/bin/release"
   cp "$ODS_ROOT/standby/standby.nft.in" "$d/standby.nft.in"
   cp "$ODS_ROOT"/standby/units/firedancer*.service "$d/units/"
+  install -m 755 "$ODS_ROOT/bin/ods-fd-junk-vh" "$d/bin/ods-fd-junk-vh"
   printf 'CONFIGURE_STAGES=%q\n' "$STANDBY_CONFIGURE_STAGES" >> "$d/config/standby.env"
   python3 -I - "$STANDBY_FD_TOML" "$d/config/standby.toml.in" "$S_LED_MNT" "$S_ACC_MNT" "$S_JUNK_KEY" "${STANDBY_DROP_MULTICAST:-1}" "$FD_NATIVE_FAILOVER" <<'PY' || return 1
 import re, sys

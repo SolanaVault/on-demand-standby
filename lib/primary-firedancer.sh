@@ -83,6 +83,8 @@ p_log_ts(){ bash -c "$(fd_log_ts_sh "$P_LOG" "$1")"; }
 fd_has_failover(){ local o; o=$(cd /tmp && "$FD_BIN" failover 9>&- 3<&- 2>&1); grep -q 'failover <promote|takeover>' <<<"$o"; }
 p_setid_hint(){ echo "$FD_BIN set-identity --config $PRIMARY_FD_CONFIG $1"; }
 
+fd_unit_guarded(){ systemctl cat "$1" 2>/dev/null | grep -Eq '^[[:space:]]*ExecStartPre=[-@+!]*[^[:space:]]*ods-fd-junk-vh[[:space:]]'; }
+
 p_doctor(){
   metrics_ok(){ [ -n "$(p_metric replay_reset_slot)" ]; }
   chk "primary Firedancer config parses ($PRIMARY_FD_CONFIG)" test -n "$P_NAME"
@@ -95,6 +97,15 @@ p_doctor(){
   chk "metrics endpoint answers (port $P_METRICS_PORT)" metrics_ok
   chk "vote history dir exists ($P_VH_DIR)" test -d "$P_VH_DIR"
   chk "log file readable ($P_LOG)" test -r "$P_LOG"
+  # after a failback the primary has no vote_history-<junk>.bin (renamed to .bak by the switch), and
+  # votor then refuses a junk boot: every restart crash-loops unless the unit restores it first
+  local jp unit g; jp=$(keypub_local "$P_JUNK_KEY")
+  g=("$ODS_ROOT/bin/ods-fd-junk-vh" --config "$PRIMARY_FD_CONFIG" --fd-bin "$FD_BIN" --junk "$jp" --staked "$STAKED_PUBKEY" --check)
+  chk "a restart can boot on the junk key ($("${g[@]}" 2>&1 | sed 's/^ods-fd-junk-vh: //'))" "${g[@]}"
+  unit=$(ps -o unit= -p "$(p_pid)" 2>/dev/null | xargs)
+  if [ -z "$unit" ] || [[ "$unit" != *.service ]]; then echo "  WARN cannot tell which systemd unit runs this primary's Firedancer: check by hand that it runs ods-fd-junk-vh (below)"
+  else chk "$unit restores the junk vote history before every start (ExecStartPre ods-fd-junk-vh)" fd_unit_guarded "$unit"; fi
+  fd_unit_guarded "${unit:-none}" 2>/dev/null || echo "       add to [Service] of ${unit:-the validator unit}, before its other ExecStartPre: ExecStartPre=/usr/local/sbin/ods-fd-junk-vh --config $PRIMARY_FD_CONFIG --junk ${jp:-<junk pubkey>} --staked $STAKED_PUBKEY"
   if native_failover; then
     chk "FD_NATIVE_FAILOVER=1: Firedancer supports \`failover promote\` (v26.11+)" fd_has_failover
     chk "FD_NATIVE_FAILOVER=1: [failover] enabled = true in $PRIMARY_FD_CONFIG" test "$P_FAILOVER_ENABLED" = true

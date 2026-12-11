@@ -12,6 +12,9 @@ Type=simple
 EnvironmentFile=/etc/default/firedancer
 # Firedancer starts as root, configures the host, then sandboxes each tile and drops to [user].
 User=root
+# votor refuses to boot on the junk key when vote_history-<junk>.bin is missing (renamed to .bak by
+# the switch junk -> staked) and other vote_history-* files exist: restore it from its own .bak.
+ExecStartPre=/usr/local/sbin/ods-fd-junk-vh --config ${FD_CONFIG} --staked ${STAKED_PUBKEY}
 # Return gigantic pages held by stale workspace files of a crashed start (otherwise ENOMEM loops).
 ExecStartPre=-/opt/firedancer/bin/firedancer configure fini hugetlbfs --config ${FD_CONFIG}
 ExecStartPre=/opt/firedancer/bin/firedancer configure init $FD_CONFIGURE_STAGES --config ${FD_CONFIG}

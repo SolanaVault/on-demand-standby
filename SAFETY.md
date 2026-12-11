@@ -8,7 +8,11 @@ how the tooling prevents that, what it was tested against, and where the remaini
 
 1. **Both nodes always start unstaked.** The Firedancer config of the primary and of every standby
    points `[paths] identity_key` at a junk key. The staked identity is only ever applied at runtime
-   with `firedancer set-identity`. A crash, reboot or restart therefore always comes back unstaked.
+   with `firedancer set-identity`. A crash, reboot or restart therefore never comes back staked.
+   With Firedancer it comes back at all only if the validator unit runs `ods-fd-junk-vh` as
+   `ExecStartPre` (see "Lessons"): after a swap junk → staked the junk key's vote history is
+   renamed to `.bak`, and votor refuses to boot on the junk key without it. The standby unit does
+   this; on the primary, `ods doctor` checks the unit and fails without it.
 2. **Act only on positive knowledge.** A node's identity is classified as *staked*, *junk* (its
    own known junk public key), *other* or *unknown*. Unknown (SSH failure, CLI error, empty output)
    never counts as "not staked": the script stops and alerts with the actual state instead.
@@ -125,6 +129,16 @@ Firedancer has been used on mainnet, Firedancer → Agave has not. Prove it on t
   Note: `replay_reset_slot` tracks the *finalized* slot, normally 5–20 slots behind the RPC tip.
 - **Commands in a `while read` loop must not read stdin** (`ssh` does). This silently skipped
   candidates. All loops read from a dedicated file descriptor and remote calls get `</dev/null`.
+- **A Firedancer node that went junk → staked cannot restart on its junk key by itself.** votor
+  refuses to boot as identity X when `vote_history-X.bin` is missing and *any* other
+  `vote_history-*` file exists (`fd_votor_tile.c` `privileged_init`, since v26.10.8), and the
+  switch junk → staked renames `vote_history-<junk>.bin` to `.bak`. After a failback, an
+  unattended glibc upgrade made needrestart restart the primary: it crash-looped 35 times, ~13 min
+  delinquent (2026-12-10). `ods-fd-junk-vh` (`ExecStartPre` of the validator unit) now copies the
+  junk key's `.bak` back to `.bin` before every start; it only ever touches the junk key's file
+  (the junk key never votes) and refuses to run if `identity_key` is the staked key. ods also
+  deletes its staged copy (`…from-peer.bin`) after a committed swap, so it is not one more
+  `vote_history-*` file. Disable unattended upgrades / exempt the validator from needrestart anyway.
 - **Never move or delete Firedancer's vote-history files.** On every identity switch votor renames
   its "spare" file (the `.bak` of the identity it last left) *by name*; if it is missing,
   `renameat2` fails with `FD_LOG_ERR` and the validator dies. The tool only reads and copies them.
@@ -164,14 +178,15 @@ Typical voting gap per switch measured on mainnet: 3.4–4.5 s (script overhead 
 
 ## Manual recovery: the standby crashed while it was voting
 
-The standby restarts on its junk key (invariant 1), so nobody votes. Its disk holds the newest
-vote history (`vote_history-<STAKED>.bin` in its ledger directory). On the primary, once its
-Firedancer runs on junk and has caught up:
+The standby restarts on its junk key (invariant 1; `ods-fd-junk-vh` restores the junk key's vote
+history before the start), so nobody votes. Its disk holds the newest vote history
+(`vote_history-<STAKED>.bin` in its ledger directory). On the primary, once its Firedancer runs
+on junk and has caught up:
 
 ```bash
 ods-swap status <standby-ip>          # both must report junk
 scp root@<standby-ip>:<ledger dir>/vote_history-<STAKED>.bin /tmp/vh.bin   # newest history
-chown firedancer: /tmp/vh.bin
+chown firedancer: /tmp/vh.bin          # a copy: never pass votor's own files
 firedancer set-identity --config <your.toml> --vote-history-file /tmp/vh.bin <staked keypair>
 ods down                               # now allowed: this primary is staked
 ```
@@ -186,6 +201,16 @@ install -o <ledger owner> -m 644 /tmp/vh.bin $L/vote_history-<STAKED>.bin
 agave-validator --ledger $L authorized-voter add < <staked keypair>   # as the ledger owner
 agave-validator --ledger $L set-identity < <staked keypair>
 ods down
+```
+
+If the Firedancer primary itself crash-loops after a restart (`votor` exits 1 at boot; a unit
+without `ods-fd-junk-vh`), restore the junk key's history first, then add the `ExecStartPre` line
+that `ods doctor` prints:
+
+```bash
+ods-fd-junk-vh --config <your.toml> --junk <junk pubkey> --staked <STAKED>   # or by hand:
+# cp -p <vote history dir>/vote_history-<junk>.bin.bak <vote history dir>/vote_history-<junk>.bin
+systemctl reset-failed <unit>; systemctl start <unit>    # wait for catch-up, then set-identity as above
 ```
 
 If the standby is unreachable, its vote history is lost: wait until the slots it may have voted on

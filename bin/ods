@@ -66,7 +66,7 @@ bundle(){
   cp "$ODS_ROOT/standby/standby-init.sh" "$ODS_ROOT/standby/localize-endpoints.py" "$ODS_ROOT/standby/60-ods-tcp-rmem.conf" "$d/"
   cp "$ODS_ROOT/standby/units/ods-cpu-governor.service" "$d/units/"
   cp "$REGIONAL_ENDPOINTS" "$d/config/regional-endpoints.conf"
-  printf 'CLIENT=%q\nFD_USER=%q\nFD_NAME=%q\n' "$STANDBY_CLIENT" "$S_USER" "$S_NAME" > "$d/config/standby.env"
+  printf 'CLIENT=%q\nFD_USER=%q\nFD_NAME=%q\nSTAKED_PUBKEY=%q\n' "$STANDBY_CLIENT" "$S_USER" "$S_NAME" "$STAKED_PUBKEY" > "$d/config/standby.env"
   info=$(s_bundle "$d") || { rm -rf "$d"; die "cannot build the $STANDBY_CLIENT standby bundle"; }
   endpoint_plan "$d" | sed 's/^/  /' >&2      # stdout of up() is the IP
   tar -C "$d" -czf "$BUNDLE_TGZ" . && rm -rf "$d"

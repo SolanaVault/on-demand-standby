@@ -217,6 +217,9 @@ $(s_setid_cmd --vote-history-file "$dst" "$S_STAKED_KEY")" < "$snap"; local src=
     changed "standby did not reach the staked identity"
   fi
   trap - EXIT INT TERM HUP PIPE   # committed: the standby votes and keeps the key (tmpfs) until hand-back
+  # the staged copy is ods' own file (votor has its own vote_history-<staked>.bin now). Left behind
+  # it is one more vote_history-* file, which makes votor refuse a junk boot without its own .bin.
+  sb "rm -f $(q "$dst")" || say "WARN could not remove the staged $dst on the standby"
   echo "  voting gap ~$(python3 -c "import time,sys;print('%.1f s'%(time.time()-float(sys.argv[1])))" "$t0")"
 }
 
@@ -254,6 +257,7 @@ classic_to_primary(){
     changed "primary did not reach the staked identity"
   fi
   trap - INT TERM HUP PIPE
+  rm -f "$dst" || say "WARN could not remove the staged $dst"   # ods' own copy, see classic_to_standby
   echo "  voting gap ~$(python3 -c "import time,sys;print('%.1f s'%(time.time()-float(sys.argv[1])))" "$t0")"
 }
 

@@ -185,6 +185,13 @@ and source.
 - ods talks to it with `firedancer get-identity / set-identity / wait` using your config file; it
   does not care how you run it (systemd, script, ...). The vote history is handed over with
   `set-identity --vote-history-file`.
+- Its systemd unit must run `ods-fd-junk-vh` before every start (`ods doctor` checks it and prints
+  the line). After a failback the junk key's `vote_history-<junk>.bin` has been renamed to `.bak`,
+  and votor refuses to boot on the junk key without it: without the guard, any restart (crash,
+  reboot, needrestart after an upgrade) crash-loops. See SAFETY.md, "Lessons".
+  ```ini
+  ExecStartPre=/usr/local/sbin/ods-fd-junk-vh --config <your.toml> --junk <junk pubkey> --staked <STAKED_PUBKEY>
+  ```
 - **Native handoff (`FD_NATIVE_FAILOVER=1`, Firedancer v26.11+ on both nodes, recommended):** the
   switch itself is Firedancer's coordinated failover instead of two `set-identity` calls. The node
   that takes the identity runs `firedancer failover promote`; the two validators authenticate each
