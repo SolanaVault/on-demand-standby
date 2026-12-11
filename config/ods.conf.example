@@ -145,6 +145,12 @@ DELIVERY_MAX_S=2700
 CATCHUP_MAX_S=3600
 # Restarts of a standby whose validator systemd stopped (start limit) while catching up.
 CATCHUP_RESTARTS=3
+# A standby without SSH this many seconds in a row during setup or catch-up (e.g. null-routed by the
+# provider's DDoS filter) is deleted, with an alert, and the next candidate is tried. The staked key
+# is not on it yet at that point.
+DARK_MAX_S=120
+# At most this many servers rented per `ods up` / `ods failover` (failed ones are deleted).
+STANDBY_MAX_TRIES=3
 # Lag threshold (slots) vs public RPC for "caught up" before a swap. Firedancer's
 # replay_reset_slot and Agave's finalized slot are normally 0-20 behind the RPC tip.
 SWAP_MAX_LAG=30
