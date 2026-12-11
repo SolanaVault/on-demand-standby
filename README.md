@@ -195,6 +195,8 @@ and source.
 - Optional `AUTO_RESTAKE=1`: a primary that restarted while it voted switches itself back to the
   staked key once it has caught up and no votes have been seen on chain for ~1 min. A deliberate
   switch to junk is never undone; `touch /var/lib/ods/no-restake` pauses it (SAFETY.md, "Auto-restake").
+  Firedancer and Agave primaries; on Agave the validator `--log` must be readable (logrotate:
+  keep `delaycompress`), since a restart is told from a deliberate switch by votor's log lines.
 - **Native handoff (`FD_NATIVE_FAILOVER=1`, Firedancer v26.11+ on both nodes, recommended):** the
   switch itself is Firedancer's coordinated failover instead of two `set-identity` calls. The node
   that takes the identity runs `firedancer failover promote`; the two validators authenticate each

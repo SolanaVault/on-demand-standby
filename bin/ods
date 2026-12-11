@@ -401,29 +401,39 @@ watchdog(){
 # staked key with its own vote history, only when ALL of these hold (anything unknown = do nothing):
 #  - no standby is recorded and no other ods operation runs (lock)
 #  - the primary positively runs its junk key, and the staked key is unsealed (svi, in RAM)
-#  - it went junk by a restart, not by a switch: vote_history-<staked>.bin exists and is newer than
-#    its .bak (a set-identity away from the staked key renames the .bin to .bak)
+#  - it went junk by a restart, not by a switch (p_restake_proof, client-specific: Firedancer's
+#    vote_history-<staked>.bin newer than its .bak; Agave's log has no switch away from the staked
+#    key since the history was last written, and that was before this process started)
 #  - it has caught up (lag <= SWAP_MAX_LAG), and nobody votes: the vote account's lastVote is
 #    >= AUTO_RESTAKE_QUIET_SLOTS behind the cluster and does not move for 20 s
 #  - $ODS_STATE_DIR/no-restake does not exist (touch it to keep the primary on junk)
 # One attempt per validator process (PID): a failure alerts and is never retried automatically.
 restake(){
-  [ "${AUTO_RESTAKE:-0}" = 1 ] && [ "$PRIMARY_CLIENT" = firedancer ] || return 0
+  [ "${AUTO_RESTAKE:-0}" = 1 ] || return 0
   [ -e "$ODS_STATE_DIR/no-restake" ] && return 0
   [ -s "$ODS_STATE" ] && return 0                 # a standby exists: failover/failback own the identity
-  local id junk pid vb f a b c n tried=$ODS_STATE_DIR/restake.pid
+  local id junk pid vb f a b c n why rc tried=$ODS_STATE_DIR/restake.pid
   id=$(p_id); [[ "$id" =~ ^$B58$ ]] && [ "$id" != "$STAKED_PUBKEY" ] || return 0   # staked / unknown: nothing to do
   junk=$(keypub_local "$P_JUNK_KEY"); [[ "$junk" =~ ^$B58$ ]] && [ "$id" = "$junk" ] || return 0   # only its OWN junk key
   pid=$(p_pid); [[ "$pid" =~ ^[0-9]+$ ]] || return 0
   [ "$(cat "$tried" 2>/dev/null)" = "$pid" ] && return 0
   vb=$P_VH_DIR/vote_history-$STAKED_PUBKEY.bin
-  [ -s "$vb" ] || return 0                          # switched away on purpose (or never voted here)
-  [ -e "$vb.bak" ] && ! [ "$vb" -nt "$vb.bak" ] && return 0
+  [ -s "$vb" ] || return 0                          # never voted here
   (( $(lag_of "$(p_slot)") <= SWAP_MAX_LAG )) || return 0   # still catching up: next run
   if [ ! -s "$PRIMARY_STAKED_KEY" ]; then
     [ "$(cat "$tried.sealed" 2>/dev/null)" = "$pid" ] || { echo "$pid" > "$tried.sealed"
       alert "auto-restake: primary restarted on its junk key and caught up, but the staked key is sealed - run: sudo svi unseal identity (it then switches back within a minute)"; }
     return 0; fi
+  # restart or deliberate switch? Decided once per PID (Agave reads GBs of log for it)
+  if [ "$(cat "$tried.proof" 2>/dev/null)" != "$pid" ]; then
+    why=$(p_restake_proof "$pid" "$vb"); rc=$?
+    case $rc in
+      0) echo "$pid" > "$tried.proof"; say "auto-restake: went junk by a restart: $why" ;;
+      1) echo "$pid" > "$tried"; say "auto-restake: switched to junk on purpose ($why): leaving it"; return 0 ;;
+      *) echo "$pid" > "$tried"
+         alert "auto-restake: primary runs junk but ods cannot tell a restart from a deliberate switch ($why) - NOT switching; if nobody votes: $(p_restake_hint)"; return 0 ;;
+    esac
+  fi
   # nobody votes: lastVote far behind the cluster and not moving
   read -r n a < <(vote_state | awk '$1=="current"||$1=="delinquent"{print $2, $3; exit}')
   [ "$n" = "$STAKED_PUBKEY" ] && [[ "$a" =~ ^[0-9]+$ ]] || return 0
@@ -433,14 +443,13 @@ restake(){
   [ "$b" = "$a" ] || return 0
   [ "$(p_id)" = "$junk" ] && [ "$(p_pid)" = "$pid" ] && p_no_setid || return 0
   echo "$pid" > "$tried"                            # from here on: one attempt only
-  f=$P_VH_DIR/vh-restake-$(date +%s).bin
-  cp -p "$vb" "$f" && chown "$P_OWNER:$P_GROUP" "$f" || { rm -f "$f"; alert "auto-restake: cannot copy $vb - NOT switching; nobody votes: $(p_setid_hint "--vote-history-file <copy of $vb> $PRIMARY_STAKED_KEY")"; return 1; }
+  f=$(p_restake_vh "$vb") && [ -s "$f" ] || { alert "auto-restake: cannot prepare $vb - NOT switching; nobody votes: $(p_restake_hint)"; return 1; }
   say "auto-restake: primary runs junk after a restart, caught up, no votes for $((c-a)) slots -> STAKED with its own vote history"
-  p_prepare_staked && p_setid --vote-history-file "$f" "$PRIMARY_STAKED_KEY"; local rc=$?
-  rm -f "$f"
+  p_prepare_staked && p_setid --vote-history-file "$f" "$PRIMARY_STAKED_KEY"; rc=$?
+  [ "$f" = "$vb" ] || rm -f "$f"
   for _ in 1 2 3; do [ "$(p_id)" = "$STAKED_PUBKEY" ] && break; sleep 3; done
   if [ "$(p_id)" != "$STAKED_PUBKEY" ]; then
-    alert "auto-restake FAILED (rc $rc): primary reports $(p_id), NOBODY IS VOTING - switch by hand: $(p_setid_hint "--vote-history-file <copy of $vb> $PRIMARY_STAKED_KEY")"; return 1; fi
+    alert "auto-restake FAILED (rc $rc): primary reports $(p_id), NOBODY IS VOTING - switch by hand: $(p_restake_hint)"; return 1; fi
   for _ in 1 2 3 4 5 6; do sleep 10; read -r n b < <(vote_state | awk '$1=="current"{print $2, $3; exit}')
     [[ "$b" =~ ^[0-9]+$ ]] && (( b > a )) && { alert "auto-restake: primary restarted on its junk key, switched back to STAKED, votes advancing (lastVote $b)"; return 0; }; done
   alert "auto-restake: primary switched back to STAKED but no votes seen on chain within 60 s - CHECK IT"; return 1
@@ -484,7 +493,7 @@ doctor(){
     fi
   done
   if [ "${AUTO_RESTAKE:-0}" = 1 ]; then
-    chk "AUTO_RESTAKE=1: Firedancer primary" test "$PRIMARY_CLIENT" = firedancer
+    p_restake_doctor
     chk "AUTO_RESTAKE=1: VOTE_PUBKEY set (no votes on chain = the only proof nobody else votes)" test -n "${VOTE_PUBKEY:-}"
     chk "AUTO_RESTAKE=1: ods-restake.timer active" systemctl is-active --quiet ods-restake.timer
     [ -e "$ODS_STATE_DIR/no-restake" ] && echo "  info auto-restake paused ($ODS_STATE_DIR/no-restake exists)"

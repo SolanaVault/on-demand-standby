@@ -13,7 +13,7 @@ how the tooling prevents that, what it was tested against, and where the remaini
    `ExecStartPre` (see "Lessons"): after a swap junk → staked the junk key's vote history is
    renamed to `.bak`, and votor refuses to boot on the junk key without it. The standby unit does
    this; on the primary, `ods doctor` checks the unit and fails without it.
-   The one, opt-in exception after the boot: `AUTO_RESTAKE=1` switches a Firedancer primary that
+   The one, opt-in exception after the boot: `AUTO_RESTAKE=1` switches a primary (Firedancer or Agave) that
    restarted *while it voted* back to the staked key at runtime (see "Auto-restake").
 2. **Act only on positive knowledge.** A node's identity is classified as *staked*, *junk* (its
    own known junk public key), *other* or *unknown*. Unknown (SSH failure, CLI error, empty output)
@@ -58,19 +58,29 @@ how the tooling prevents that, what it was tested against, and where the remaini
 12. **Both nodes staked is detected and alerted** by `status`, `failback` and the watchdog (e.g. the
     primary was restarted with the staked key in its config during maintenance).
 
-## Auto-restake (`AUTO_RESTAKE=1`, Firedancer primary)
+## Auto-restake (`AUTO_RESTAKE=1`)
 
 Without it, a primary that restarts while it votes (crash, OOM, needrestart after an upgrade)
 comes back on its junk key and stays there until someone switches it by hand. `ods-restake.timer`
-(every minute, `ods restake`) switches it back with `set-identity --vote-history-file <copy of
-its own vote_history-<STAKED>.bin>` only when **all** of these hold; anything unknown = nothing:
+(every minute, `ods restake`) switches it back with its own `vote_history-<STAKED>.bin`
+(Firedancer: `set-identity --vote-history-file <copy>`; Agave: `authorized-voter add`, then
+`set-identity`, which loads the file in place) only when **all** of these hold; anything unknown =
+nothing:
 
 - no standby is recorded and no other ods operation holds the lock; `/var/lib/ods/no-restake`
   does not exist (touch it to keep the primary on junk, e.g. for maintenance);
 - the primary positively reports **its own** junk key (not "other", not unknown);
-- it went junk by a **restart, not a switch**: `vote_history-<STAKED>.bin` exists and is newer
-  than its `.bak`. A `set-identity` away from the staked key (by hand, or by a swap) renames the
-  `.bin` to `.bak`, so a deliberate switch to junk is never undone;
+- it went junk by a **restart, not a switch**, so a deliberate switch to junk (by hand, or by a
+  swap) is never undone:
+  - Firedancer: `vote_history-<STAKED>.bin` exists and is newer than its `.bak`. A `set-identity`
+    away from the staked key renames the `.bin` to `.bak`;
+  - Agave writes the file in place and leaves no `.bak`. Instead: the file was last written
+    *before* the running validator process started, and the validator `--log` has no votor line
+    `set-identity: from <STAKED> to ...` at or after that write (minus `AGAVE_VH_SLACK_S`). Votor
+    logs that line on every switch away and never writes the staked history after it. The log
+    (the current file, else also its uncompressed `.1` rotation) must reach back to that write;
+    if it does not, ods cannot tell, alerts once with the manual commands and does nothing. Keep
+    `delaycompress` in the logrotate rule. Decided once per validator process;
 - it has caught up (lag ≤ `SWAP_MAX_LAG`);
 - **nobody votes**: the vote account's `lastVote` is ≥ `AUTO_RESTAKE_QUIET_SLOTS` (150, ~1 min)
   behind the cluster, and has not moved 20 s later. This is the check that protects against a

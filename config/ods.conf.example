@@ -154,10 +154,11 @@ STANDBY_MAX_TRIES=3
 # Lag threshold (slots) vs public RPC for "caught up" before a swap. Firedancer's
 # replay_reset_slot and Agave's finalized slot are normally 0-20 behind the RPC tip.
 SWAP_MAX_LAG=30
-# Firedancer primary: after a crash / restart WHILE IT VOTED (it boots on its junk key), switch it
+# Firedancer or Agave primary: after a crash / restart WHILE IT VOTED (it boots on its junk key), switch it
 # back to the staked key automatically (ods-restake.timer, every minute). Only with no standby
 # recorded, the staked key unsealed (a service restart, not a reboot), caught up, and no votes on
 # chain for AUTO_RESTAKE_QUIET_SLOTS slots. A deliberate switch to junk is never undone.
+# Agave: restart vs. deliberate switch is read from the validator --log (keep logrotate's delaycompress).
 # Pause: touch /var/lib/ods/no-restake. See SAFETY.md, "Auto-restake".
 AUTO_RESTAKE=0
 AUTO_RESTAKE_QUIET_SLOTS=150

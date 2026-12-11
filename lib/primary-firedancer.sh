@@ -31,6 +31,14 @@
 #                          forward) with `firedancer failover promote`; its exit code passed through
 #   p_failover_target      "address:port" of this primary's failover listener, for an SSH forward
 #   p_log_ts TEXT          epoch time of the last line of the validator log containing TEXT
+#   (AUTO_RESTAKE=1)
+#   p_restake_proof PID VB did the validator PID run junk because it restarted (rc 0), or because it
+#                          was switched away from the staked key (rc 1)? rc 2 = cannot tell. One line
+#                          on stdout says why. VB = vote_history-<staked>.bin in P_VH_DIR
+#   p_restake_vh VB        prints the file to pass to p_setid --vote-history-file (removed afterwards
+#                          unless it is VB itself)
+#   p_restake_hint         manual commands that switch the primary back to the staked key
+#   p_restake_doctor       client-specific doctor checks for AUTO_RESTAKE=1
 
 p_load_config(){
   : "${PRIMARY_FD_CONFIG:?set PRIMARY_FD_CONFIG in $ODS_CONF}" "${FD_BIN:?set FD_BIN in $ODS_CONF}"
@@ -82,6 +90,17 @@ p_log_ts(){ bash -c "$(fd_log_ts_sh "$P_LOG" "$1")"; }
 # the bare subcommand exits 1 with its usage line (captured first: ods runs with pipefail)
 fd_has_failover(){ local o; o=$(cd /tmp && "$FD_BIN" failover 9>&- 3<&- 2>&1); grep -q 'failover <promote|takeover>' <<<"$o"; }
 p_setid_hint(){ echo "$FD_BIN set-identity --config $PRIMARY_FD_CONFIG $1"; }
+
+# auto-restake: a set-identity AWAY from the staked key renames its .bin to .bak (see p_vh_file),
+# so a .bin newer than its .bak was written by a node that voted until it stopped running
+p_restake_proof(){ local vb=$2
+  if [ -e "$vb.bak" ] && ! [ "$vb" -nt "$vb.bak" ]; then echo "$vb.bak is not older than $vb (a set-identity away)"; return 1; fi
+  echo "$vb newer than its .bak"; return 0; }
+# a copy: set-identity --vote-history-file consumes the file it is given
+p_restake_vh(){ local f; f=$P_VH_DIR/vh-restake-$(date +%s).bin
+  cp -p "$1" "$f" && chown "$P_OWNER:$P_GROUP" "$f" && echo "$f" || { rm -f "$f"; return 1; }; }
+p_restake_hint(){ p_setid_hint "--vote-history-file <copy of $P_VH_DIR/vote_history-$STAKED_PUBKEY.bin> $PRIMARY_STAKED_KEY"; }
+p_restake_doctor(){ return 0; }   # the junk-boot guard (ods-fd-junk-vh) is checked by p_doctor
 
 fd_unit_guarded(){ systemctl cat "$1" 2>/dev/null | grep -Eq '^[[:space:]]*ExecStartPre=[-@+!]*[^[:space:]]*ods-fd-junk-vh[[:space:]]'; }
 

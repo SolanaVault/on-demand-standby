@@ -166,6 +166,44 @@ if not m: sys.exit(1)
 ts, frac = m.group(1).split(".") if "." in m.group(1) else (m.group(1), "0")
 t = datetime.datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc).timestamp()
 print("%.3f" % (t + float("0." + frac)))'; }
+# ---- auto-restake (AUTO_RESTAKE=1)
+# Agave writes vote_history-<staked>.bin in place while it votes and leaves no .bak when it switches
+# away, so "restart, not switch" is read from the --log: votor logs "set-identity: from <STAKED> to
+# <X>" on every switch away, and the staked history is never written after that line (see
+# p_vh_fresh). Restart = the history was last written BEFORE this process started, and there is no
+# such line at/after (its mtime - AGAVE_VH_SLACK_S) in the log, which must reach back that far: the
+# current file, else also its uncompressed rotation (.1: logrotate copytruncate + delaycompress).
+# rc 0 restart, 1 switched away on purpose, 2 cannot tell; one line on stdout says why.
+agave_log_epoch(){ python3 -I -c '
+import datetime, re, sys
+m = re.search(r"\[(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)", re.sub(r"\x1b\[[0-9;]*m", "", sys.stdin.read()))
+if not m: sys.exit(1)
+print(int(datetime.datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc).timestamp()))'; }
+p_restake_proof(){ local pid=$1 vb=$2 tvh et tstart log first last files=()
+  tvh=$(stat -c %Y "$vb" 2>/dev/null); et=$(ps -o etimes= -p "$pid" 2>/dev/null | tr -d ' ')
+  [[ "$tvh" =~ ^[0-9]+$ && "$et" =~ ^[0-9]+$ ]] || { echo "cannot read the vote history mtime or the process age"; return 2; }
+  tstart=$(( $(date +%s) - et ))
+  (( tvh < tstart )) || { echo "the staked vote history was written by THIS process (pid $pid): it switched away while running"; return 1; }
+  p_log_cache; log=$P_LOG_CACHE
+  [ -n "$log" ] && [ -r "$log" ] || { echo "no readable --log file"; return 2; }
+  files=("$log"); first=$(head -c 65536 "$log" | agave_log_epoch)
+  if ! [[ "$first" =~ ^[0-9]+$ ]] || (( first > tvh - AGAVE_VH_SLACK_S )); then
+    if [ -r "$log.1" ]; then files=("$log.1" "$log"); first=$(head -c 65536 "$log.1" | agave_log_epoch); fi; fi
+  [[ "$first" =~ ^[0-9]+$ ]] && (( first <= tvh - AGAVE_VH_SLACK_S )) \
+    || { echo "the log (${files[*]}) does not reach back to the last staked vote ($(date -u -d "@$tvh" +%FT%TZ))"; return 2; }
+  last=$(LC_ALL=C grep -a -h -F "set-identity: from $STAKED_PUBKEY to " "${files[@]}" | tail -1 | agave_log_epoch)
+  if [[ "$last" =~ ^[0-9]+$ ]] && (( last >= tvh - AGAVE_VH_SLACK_S )); then
+    echo "votor switched away from the staked key at $(date -u -d "@$last" +%FT%TZ)"; return 1; fi
+  echo "last staked vote history $(date -u -d "@$tvh" +%FT%TZ), this process started $(date -u -d "@$tstart" +%FT%TZ), no switch away logged since"
+  return 0; }
+p_restake_vh(){ echo "$1"; }   # set-identity loads it in place (p_setid skips the copy for the same file)
+p_restake_hint(){ local c="setpriv --reuid=$P_OWNER --regid=$P_GROUP --init-groups -- $AGAVE_BIN --ledger $AGAVE_LEDGER"
+  echo "$c authorized-voter add < $PRIMARY_STAKED_KEY && $c set-identity < $PRIMARY_STAKED_KEY"; }
+p_restake_doctor(){ local lf; lf=$(p_log_file)
+  chk "AUTO_RESTAKE=1: validator --log readable (Agave: restart vs. deliberate switch is read from it)" test -n "$lf" -a -r "${lf:-/nonexistent}"
+  [ -e "$lf.1.gz" ] && [ ! -e "$lf.1" ] && echo "  WARN AUTO_RESTAKE=1: $lf.1 is compressed: a restart right after a rotation cannot be told from a switch (use delaycompress)"
+  return 0; }
+
 p_vh_restore_file(){ p_vh_file; }   # still in place: p_setid loads it from there
 p_vh_incoming(){ echo "$AGAVE_LEDGER/$P_VH_FILE.from-peer"; }
 p_wait(){ avc 900 wait-for-restart-window --min-idle-time "$AGAVE_MIN_IDLE_MIN" --skip-new-snapshot-check </dev/null | tail -3; }
