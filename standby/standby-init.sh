@@ -164,17 +164,23 @@ id "$FD_USER" >/dev/null 2>&1 || useradd -r -m -d "/home/$FD_USER" -s /usr/sbin/
 swapoff -a; sed -i -E 's@^([^#].*\sswap\s.*)$@# ods: \1@' /etc/fstab
 
 # Incoming rate cap (STANDBY_MAX_RX_MBIT), before the snapshot download: some providers' DDoS
-# filters take a multi-Gbit/s snapshot download for an attack and null-route the server. A policer
-# on the interface's ingress makes TCP senders back off. Firedancer's own traffic (AF_XDP) is
-# handled before tc and is not affected; the snapshot download, RPC and SSH (kernel TCP) are, and so
-# is an Agave standby's validator traffic (kernel UDP): keep the cap well above a few Gbit/s.
+# filters take a multi-Gbit/s snapshot download for an attack and null-route the server.
+# A SHAPER, not a policer: a policer drops packets that already crossed the provider's network, so
+# the senders' line-rate bursts and their retransmits still arrive above the cap (Cherry flagged a
+# policed 10 Gbit/s standby). Here all incoming traffic is redirected to an IFB device and queued
+# (HTB at 90 % of the cap: wire overhead per frame + what fq_codel still drops); TCP senders see
+# the queueing delay and slow down, so what arrives stays below the cap. fq_codel keeps the queue
+# short and gives every flow its share: validator UDP (the standby's Firedancer runs [net]
+# provider = "socket", Agave always uses kernel sockets, so ALL of it passes here) is not starved by
+# the snapshot download. Keep the cap well above a few Gbit/s.
 if [ -n "${MAX_RX_MBIT:-}" ]; then
-  burst_kb=$(( MAX_RX_MBIT * 125 / 100 ))   # ~10 ms at the rate, in KB
+  rate=$(( MAX_RX_MBIT * 9 / 10 ))
+  burst_b=$(( rate * 125 )); (( burst_b < 262144 )) && burst_b=262144   # ~1 ms at the rate, >= a few GRO packets
   # a unit, not just a tc call: tc settings vanish on reboot, and a rebooted standby downloads a
   # fresh snapshot - exactly when the cap is needed. Runs before the validator on every boot.
   cat > /etc/systemd/system/ods-rx-limit.service <<UNIT
 [Unit]
-Description=ODS: cap incoming traffic on $IFACE at ${MAX_RX_MBIT} Mbit/s (provider DDoS filters)
+Description=ODS: shape incoming traffic on $IFACE below ${MAX_RX_MBIT} Mbit/s (provider DDoS filters)
 After=network-online.target
 Wants=network-online.target
 Before=firedancer.service agave-validator.service
@@ -183,17 +189,27 @@ Before=firedancer.service agave-validator.service
 Type=oneshot
 RemainAfterExit=yes
 ExecStartPre=-/usr/sbin/tc qdisc del dev $IFACE ingress
+ExecStartPre=-/usr/sbin/ip link del ods-ifb
+ExecStart=/usr/sbin/ip link add ods-ifb type ifb
+ExecStart=/usr/sbin/ip link set ods-ifb up
+ExecStart=/usr/sbin/tc qdisc add dev ods-ifb root handle 1: htb default 10
+ExecStart=/usr/sbin/tc class add dev ods-ifb parent 1: classid 1:10 htb rate ${rate}mbit ceil ${rate}mbit burst ${burst_b}b cburst ${burst_b}b quantum 200000
+ExecStart=/usr/sbin/tc qdisc add dev ods-ifb parent 1:10 handle 10: fq_codel memory_limit 256Mb
+# last: only once the shaper exists does incoming traffic go through it
 ExecStart=/usr/sbin/tc qdisc add dev $IFACE handle ffff: ingress
-# mtu: GRO merges packets up to 64 KB+
-ExecStart=/usr/sbin/tc filter add dev $IFACE parent ffff: protocol all prio 49 matchall action police rate ${MAX_RX_MBIT}mbit burst ${burst_kb}k mtu 1m conform-exceed drop
+ExecStart=/usr/sbin/tc filter add dev $IFACE parent ffff: protocol all prio 49 matchall action mirred egress redirect dev ods-ifb
 ExecStop=-/usr/sbin/tc qdisc del dev $IFACE ingress
+ExecStop=-/usr/sbin/ip link del ods-ifb
 
 [Install]
 WantedBy=multi-user.target
 UNIT
   systemctl daemon-reload; systemctl enable -q ods-rx-limit.service; systemctl restart ods-rx-limit.service \
-    || fail "could not apply the incoming rate cap (tc)"
-  log "incoming traffic on $IFACE capped at ${MAX_RX_MBIT} Mbit/s (tc ingress policer, ods-rx-limit.service: also after reboots)"
+    || fail "could not apply the incoming rate cap (tc/ifb)"
+  tc class show dev ods-ifb | grep -q '^class htb 1:10 ' \
+    && tc filter show dev "$IFACE" ingress | grep -q 'redirect to device ods-ifb' \
+    || fail "incoming rate cap not in place after ods-rx-limit.service started"
+  log "incoming traffic on $IFACE shaped to ${rate} Mbit/s (cap ${MAX_RX_MBIT}; ifb + htb + fq_codel, ods-rx-limit.service: also after reboots)"
 fi
 
 # ------------------------------------------------------------------ 6. disks

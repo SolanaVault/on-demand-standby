@@ -128,8 +128,9 @@ STANDBY_EXTRA_SSH_SOURCES=
 STANDBY_DROP_MULTICAST=1
 # Cap incoming traffic on the standby (Mbit/s), from before its snapshot download on. Some providers'
 # DDoS filters treat a 10+ Gbit/s snapshot download as an attack and null-route the server (seen on
-# Cherry: 14 Gbit/s flagged). Firedancer's validator traffic (AF_XDP) is not affected; an Agave
-# standby's is (kernel UDP), so don't go below a few Gbit/s. Empty = no cap.
+# Cherry: 14 Gbit/s flagged). Shaped (not policed) to 90 % of this, so what arrives stays below it.
+# All incoming traffic is shaped, validator traffic included (the standby's Firedancer uses
+# [net] provider = "socket"; Agave uses kernel sockets), so don't go below a few Gbit/s. Empty = no cap.
 #STANDBY_MAX_RX_MBIT=10000
 
 # ---------------------------------------------------------------- timing / safety
