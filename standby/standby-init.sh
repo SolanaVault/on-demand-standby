@@ -207,7 +207,7 @@ UNIT
   systemctl daemon-reload; systemctl enable -q ods-rx-limit.service; systemctl restart ods-rx-limit.service \
     || fail "could not apply the incoming rate cap (tc/ifb)"
   tc class show dev ods-ifb | grep -q '^class htb 1:10 ' \
-    && tc filter show dev "$IFACE" ingress | grep -q 'redirect to device ods-ifb' \
+    && tc filter show dev "$IFACE" ingress | grep -qi 'redirect to device ods-ifb' \
     || fail "incoming rate cap not in place after ods-rx-limit.service started"
   log "incoming traffic on $IFACE shaped to ${rate} Mbit/s (cap ${MAX_RX_MBIT}; ifb + htb + fq_codel, ods-rx-limit.service: also after reboots)"
 fi
