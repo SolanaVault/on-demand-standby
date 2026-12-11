@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034  # variables are used by the scripts that source this file
-# Primary adapter: Firedancer (full Firedancer, not Frankendancer). Sourced by lib/common.sh when
+# Primary adapter: Firedancer. Sourced by lib/common.sh when
 # PRIMARY_CLIENT=firedancer (the default). lib/primary-agave.sh implements the same functions with
 # the same contracts; the swap logic in bin/ only talks to the primary through them:
 #
