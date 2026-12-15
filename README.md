@@ -89,7 +89,7 @@ swaps, each on one validator so far:
 | Firedancer → Firedancer (FireBAM v26.10.8) | **Proven**: several full maintenance runs with the staked key |
 | Firedancer → Firedancer, native handoff (v26.11.2, `FD_NATIVE_FAILOVER=1`) | **Proven**: full failover/failback with the staked key (Dec 2026), gaps 0.15 s / 0.16 s |
 | Agave → Firedancer | Works in principle; the vote history crosses clients. Agave → Firedancer has been used on mainnet, **Firedancer → Agave has not** (failback). Prove it on testnet first |
-| Firedancer → Agave | Not supported |
+| Firedancer → Agave | **Untested**: `STANDBY_AGAVE_BIN` + `STANDBY_AGAVE_ARGS_FILE`. Agave 4.5 loads Firedancer v26.11 vote-history files (offline check); no mainnet swap yet |
 
 Read [SAFETY.md](SAFETY.md) before using it on a staked validator. Report security issues privately, see [SECURITY.md](SECURITY.md).
 
@@ -303,6 +303,8 @@ global known_hosts file (`-F none`), where root could otherwise switch sharing b
     run next to the validator against its ledger (e.g. Harmonic's `harmonic-scheduler`) are found
     automatically and run on the standby too, same binary and arguments
     (`STANDBY_AGAVE_COMPANIONS`). File capabilities (`setcap`) are copied.
+    With a Firedancer primary there is nothing to mirror: set `STANDBY_AGAVE_BIN` and
+    `STANDBY_AGAVE_ARGS_FILE` (a command-line template, checked the same way) instead.
   - Firedancer: your binary, and a standby TOML derived from yours (throwaway identity, standby
     paths, socket network provider, multicast destinations such as DoubleZero dropped).
 - **Standby setup** (`standby/standby-init.sh`): hardware check → firewall first (SSH only from

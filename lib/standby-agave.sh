@@ -13,7 +13,18 @@ S_AGAVE_DIR=/opt/agave
 S_NODE=/usr/local/sbin/ods-node
 
 s_load_config(){
-  [ "$PRIMARY_CLIENT" = agave ] || { echo "STANDBY_CLIENT=agave needs PRIMARY_CLIENT=agave (it ships the primary's agave build)" >&2; exit 2; }
+  # A Firedancer primary has no agave-validator to copy: the build and the command-line template
+  # come from STANDBY_AGAVE_BIN / STANDBY_AGAVE_ARGS_FILE instead (e.g. to move a Firedancer
+  # validator to Agave: fail over to an Agave standby, rebuild the primary, fail back Agave -> Agave).
+  S_FROM_FILE=0
+  if [ "$PRIMARY_CLIENT" != agave ]; then
+    [ -n "${STANDBY_AGAVE_BIN:-}" ] && [ -n "${STANDBY_AGAVE_ARGS_FILE:-}" ] || { echo "STANDBY_CLIENT=agave with PRIMARY_CLIENT=$PRIMARY_CLIENT needs STANDBY_AGAVE_BIN (agave-validator, solana-keygen next to it) and STANDBY_AGAVE_ARGS_FILE (the standby's agave-validator command line, shell syntax)" >&2; exit 2; }
+    [ -x "$STANDBY_AGAVE_BIN" ] || { echo "STANDBY_AGAVE_BIN $STANDBY_AGAVE_BIN is not executable" >&2; exit 2; }
+    [ -r "$STANDBY_AGAVE_ARGS_FILE" ] || { echo "STANDBY_AGAVE_ARGS_FILE $STANDBY_AGAVE_ARGS_FILE is not readable" >&2; exit 2; }
+    AGAVE_BIN=$STANDBY_AGAVE_BIN; AGAVE_LEDGER=""; AGAVE_RPC_URL=""
+    AGAVE_MIN_IDLE_MIN=${AGAVE_MIN_IDLE_MIN:-2}; AGAVE_VH_QUIET_S=${AGAVE_VH_QUIET_S:-0}; AGAVE_VH_SLACK_S=${AGAVE_VH_SLACK_S:-30}
+    S_FROM_FILE=1
+  fi
   : "${VOTE_PUBKEY:?set VOTE_PUBKEY in $ODS_CONF (the Agave standby is started with --vote-account <pubkey>)}"
   [[ "$VOTE_PUBKEY" =~ ^$B58$ ]] || { echo "VOTE_PUBKEY is not a base58 pubkey" >&2; exit 2; }
   S_USER=${STANDBY_AGAVE_USER:-sol}
@@ -62,16 +73,29 @@ s_cold_restart_cmd(){ echo "systemctl reset-failed $S_UNIT 2>/dev/null; systemct
 # cannot place: an unknown flag with a path value, or a value containing this primary's IP.
 #   s_agave_args            the validator (argv of p_pid)
 #   s_agave_args PID NAME   a companion process (see s_agave_companions)
+#   (S_FROM_FILE=1: the template is STANDBY_AGAVE_ARGS_FILE, checked the same way; no companions)
 s_agave_args(){ local pid=${1:-} name=${2:-}
-  [ -n "$pid" ] || pid=$(p_pid)
-  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || { echo "the primary validator is not running (its command line is the standby's template)" >&2; return 1; }
+  if [ "$S_FROM_FILE" = 1 ]; then
+    [ -z "$name" ] || { echo "companions are not supported with STANDBY_AGAVE_ARGS_FILE" >&2; return 1; }
+    pid=file:$STANDBY_AGAVE_ARGS_FILE
+  else
+    [ -n "$pid" ] || pid=$(p_pid)
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || { echo "the primary validator is not running (its command line is the standby's template)" >&2; return 1; }
+  fi
   python3 -I - "$pid" "$name" "$(primary_ip)" "${STANDBY_DROP_MULTICAST:-1}" "${STANDBY_AGAVE_DROP_ARGS:-}" "${STANDBY_AGAVE_EXTRA_ARGS:-}" \
       "$S_JUNK_KEY" "$VOTE_PUBKEY" "$S_BASE" "$S_ACC_MNT" "$S_LOG" "$S_RPC_PORT" "$S_PORT_RANGE" "$(readlink -f "$AGAVE_LEDGER")" <<'PY'
 import os, sys
 pid, name, pip, dropmc, extra_drop, extra_args, junk, vote, ledger, accounts, log, rpc_port, prange, pledger = sys.argv[1:]
-argv = open(f'/proc/{pid}/cmdline', 'rb').read().decode().split('\0')
-if argv and argv[-1] == '': argv.pop()
-args = argv[1:]
+if pid.startswith('file:'):       # split like a shell line ('#' comments, quotes, '\' continuations)
+    import shlex
+    try: args = shlex.split(open(pid[5:]).read(), comments=True)
+    except ValueError as e: sys.exit(f'cannot parse {pid[5:]}: {e}')
+    if args[:1] and not args[0].startswith('-') and os.path.basename(args[0]) in ('agave-validator', 'solana-validator'):
+        args = args[1:]
+else:
+    argv = open(f'/proc/{pid}/cmdline', 'rb').read().decode().split('\0')
+    if argv and argv[-1] == '': argv.pop()
+    args = argv[1:]
 if not name and args[:1] == ['run']: args = args[1:]
 # set by ods (standby layout / junk identity), or meaningless on another host
 DROP = {'--identity', '-i', '--vote-account', '--authorized-voter', '--ledger', '-l', '--accounts',
@@ -124,8 +148,9 @@ PY
 # Companion processes: other programs the primary runs against the same ledger (e.g. Harmonic's
 # harmonic-scheduler next to Salsa 4.x). The standby runs them too, same binary, same arguments.
 # Prints "PID NAME" lines. STANDBY_AGAVE_COMPANIONS: auto (default) | none | names to keep.
-s_agave_companions(){ local vpid; vpid=$(p_pid)
-  [ "${STANDBY_AGAVE_COMPANIONS:-auto}" = none ] && return 0
+s_agave_companions(){ local vpid
+  [ "${STANDBY_AGAVE_COMPANIONS:-auto}" = none ] || [ "$S_FROM_FILE" = 1 ] && return 0
+  vpid=$(p_pid)
   python3 -I - "$vpid" "$(readlink -f "$AGAVE_LEDGER")" "${STANDBY_AGAVE_COMPANIONS:-auto}" <<'PY'
 import os, re, sys
 vpid, ledger, want = sys.argv[1], sys.argv[2], sys.argv[3].split()
@@ -191,8 +216,10 @@ s_bundle(){ local d=$1 bindir ver rel glibc
   rel=$(python3 -I -c 'import re,sys
 v=sys.argv[1]; m=re.search(r"(\d+\.\d+\.\d+)",v); s=re.search(r"src:([0-9a-f]+)",v)
 print("agave-%s-%s" % (m.group(1) if m else "x", s.group(1) if s else "x"))' "$ver")
-  local pid; pid=$(p_pid)
-  cmp -s "/proc/$pid/exe" "$bindir/agave-validator" || { echo "$bindir/agave-validator is not the binary the validator runs (/proc/$pid/exe): set AGAVE_BIN to the running build" >&2; return 1; }
+  if [ "$S_FROM_FILE" != 1 ]; then
+    local pid; pid=$(p_pid)
+    cmp -s "/proc/$pid/exe" "$bindir/agave-validator" || { echo "$bindir/agave-validator is not the binary the validator runs (/proc/$pid/exe): set AGAVE_BIN to the running build" >&2; return 1; }
+  fi
   install -m 755 "$bindir/agave-validator" "$d/bin/agave-validator"
   # file capabilities (setcap) do not survive a copy: record them, the standby sets the same ones.
   # Agave 4.x refuses to start without e.g. CAP_NET_ADMIN/CAP_NET_RAW when its config needs them.
@@ -234,7 +261,8 @@ s_doctor(){
   chk "VOTE_PUBKEY set (standby --vote-account)" test -n "$VOTE_PUBKEY"
   chk "solana-keygen next to agave-validator ($(dirname "$(readlink -f "$AGAVE_BIN")")/solana-keygen)" test -x "$(dirname "$(readlink -f "$AGAVE_BIN")")/solana-keygen"
   if args=$(s_agave_args 2>&1); then
-    printf '  ok   standby command line derived from the running primary (%s args)\n' "$(wc -l <<<"$args")"
+    if [ "$S_FROM_FILE" = 1 ]; then printf '  ok   standby command line from %s (%s args)\n' "$STANDBY_AGAVE_ARGS_FILE" "$(wc -l <<<"$args")"
+    else printf '  ok   standby command line derived from the running primary (%s args)\n' "$(wc -l <<<"$args")"; fi
     printf '         %s\n' "$(tr '\n' ' ' <<<"$args" | fold -w 110 -s | sed '2,$s/^/         /')"
   else printf '  FAIL standby command line: %s\n' "$args"; bad=1; fi
   local cp cn ca n=0 t u
