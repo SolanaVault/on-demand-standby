@@ -262,6 +262,8 @@ s_doctor(){
   chk "solana-keygen next to agave-validator ($(dirname "$(readlink -f "$AGAVE_BIN")")/solana-keygen)" test -x "$(dirname "$(readlink -f "$AGAVE_BIN")")/solana-keygen"
   if args=$(s_agave_args 2>&1); then
     if [ "$S_FROM_FILE" = 1 ]; then printf '  ok   standby command line from %s (%s args)\n' "$STANDBY_AGAVE_ARGS_FILE" "$(wc -l <<<"$args")"
+      # nothing to copy the capabilities from: Agave 4.x refuses to start without e.g. CAP_NET_RAW/ADMIN
+      [ -n "$(s_filecaps "$STANDBY_AGAVE_BIN" 2>/dev/null)" ] || printf '  WARN %s has no file capabilities: Agave 4.x usually needs them (setcap cap_net_raw,cap_net_admin=p %s)\n' "$STANDBY_AGAVE_BIN" "$STANDBY_AGAVE_BIN"
     else printf '  ok   standby command line derived from the running primary (%s args)\n' "$(wc -l <<<"$args")"; fi
     printf '         %s\n' "$(tr '\n' ' ' <<<"$args" | fold -w 110 -s | sed '2,$s/^/         /')"
   else printf '  FAIL standby command line: %s\n' "$args"; bad=1; fi
