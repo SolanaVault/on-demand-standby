@@ -226,7 +226,9 @@ make_part(){ local disk start sectors line part
   log "created $part in free space of $disk (table backup in /root)" >&2; echo "$part"; }   # stdout = path only
 mkfs_label(){ local dev=$1 label=$2
   [[ "$dev" == free:* ]] && dev=$(make_part "$dev")
-  blkid "$dev" >/dev/null 2>&1 && { echo "refusing: $dev has a signature"; exit 1; }; mkfs.xfs -q -L "$label" "$dev"; }
+  # wipefs, not blkid: blkid exits 0 on a bare new GPT partition (it reports the PARTUUID)
+  [ -n "$(wipefs -n "$dev" 2>&1)" ] && fail "refusing to format $dev: it already has a signature (wipefs -n $dev)"
+  mkfs.xfs -q -L "$label" "$dev"; }
 fstab(){ grep -q "LABEL=$1 " /etc/fstab || echo "LABEL=$1 $2 xfs noatime,nofail 0 0" >> /etc/fstab; }
 case "$LAYOUT" in
   existing) ;;

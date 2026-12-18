@@ -117,6 +117,7 @@ region is allowed in every region where the provider offers it.
 <!-- QUALIFIED-TABLE-AGAVE:BEGIN -->
 | Provider | Plan | CPU | RAM | Disks | €/h | Regions | Evidence |
 |---|---|---|---|---|---|---|---|
+| cherry | `amd-epyc-9354p` | AMD EPYC 9354P (32c/64t, 3.25 GHz) | 192 GB | 2x NVMe 1TB | 0.94 | DE-Frankfurt, LT-Siauliai, NL-Amsterdam, SE-Stockholm, SG-Singapore, US-Chicago | qualified 2026-12-18 in US-Chicago by hand (rehearsal + cold restart, not ods qualify), cold restart 689s; 188 GiB RAM: needs STANDBY_MIN_RAM_GIB<=180 |
 | cherry | `amd-threadripper-pro-7965wx` | AMD Threadripper PRO 7965WX (24c/48t, 4.20 GHz) | 512 GB | 2x NVMe 1TB + 2x NVMe 4TB | 1.68 | DE-Frankfurt, LT-Siauliai, NL-Amsterdam, SE-Stockholm | qualified 2026-11-25 in LT-Siauliai, cold restart 352s |
 | cherry | `amd-threadripper-pro-7975wx` | AMD Threadripper PRO 7975WX (32c/64t, 4.00 GHz) | 768 GB | 2x NVMe 1TB + 2x NVMe 4TB | 2.14 | DE-Frankfurt, LT-Siauliai, NL-Amsterdam, SE-Stockholm | qualified 2026-11-25 in DE-Frankfurt, cold restart 312s |
 | cherry | `amd-epyc-9575F` | AMD EPYC 9575F (64c/128t, 3.30 GHz) | 384 GB | 2x NVMe 1TB + 2x NVMe 3TB | 2.31 | DE-Frankfurt, LT-Siauliai, NL-Amsterdam, SE-Stockholm | qualified 2026-11-25 in DE-Frankfurt, cold restart 190s |
