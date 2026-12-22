@@ -106,10 +106,10 @@ region is allowed in every region where the provider offers it.
 <!-- QUALIFIED-TABLE-FIREDANCER:BEGIN -->
 | Provider | Plan | CPU | RAM | Disks | €/h | Regions | Evidence |
 |---|---|---|---|---|---|---|---|
-| cherry | `amd-epyc-9275f` | AMD EPYC 9275F (24c/48t, 4.10 GHz) | 384 GB | 2x NVMe 1TB + 2x NVMe 2TB | 1.50 | DE-Frankfurt, LT-Siauliai, NL-Amsterdam | qualified 2026-11-24 in LT-Siauliai: delivered 14 min, cold restart 157 s; 2026-11-24 real failover/failback (LT): delivered 13 min, caught up 153 s, gaps 4.0 s / 4.4 s |
-| cherry | `amd-threadripper-pro-7965wx` | AMD Threadripper PRO 7965WX (24c/48t, 4.20 GHz) | 512 GB | 2x NVMe 1TB + 2x NVMe 4TB | 1.68 | DE-Frankfurt, LT-Siauliai, NL-Amsterdam, SE-Stockholm | qualified 2026-11-23 (LT): delivered 10-12 min, cold restart 137 s, 4 real staked swaps + 1 full maintenance; 2026-11-25 full maintenance (ods): delivered 10 min, gaps 3.3 s / 2.8 s; 2026-12-06 native handoff (ods, NL-Amsterdam): delivered 10 min, gaps 0.15 s / 0.16 s |
-| cherry | `amd-threadripper-pro-7975wx` | AMD Threadripper PRO 7975WX (32c/64t, 4.00 GHz) | 768 GB | 2x NVMe 1TB + 2x NVMe 4TB | 2.14 | DE-Frankfurt, LT-Siauliai, NL-Amsterdam, SE-Stockholm | qualified 2026-11-24 in DE-Frankfurt: delivered 11 min, cold restart 286 s |
-| cherry | `amd-epyc-9575F` | AMD EPYC 9575F (64c/128t, 3.30 GHz) | 384 GB | 2x NVMe 1TB + 2x NVMe 3TB | 2.31 | DE-Frankfurt, LT-Siauliai, NL-Amsterdam, SE-Stockholm | qualified 2026-11-24 in LT-Siauliai: delivered 13 min, cold restart 140 s (128 threads) |
+| cherry | `amd-epyc-9275f` | AMD EPYC 9275F (24c/48t, 4.10 GHz) | 384 GB | 2x NVMe 1TB + 2x NVMe 2TB | 1.50 | DE-Frankfurt, JP-Tokyo, LT-Siauliai, NL-Amsterdam, SG-Singapore | qualified 2026-11-24 in LT-Siauliai: delivered 14 min, cold restart 157 s; 2026-11-24 real failover/failback (LT): delivered 13 min, caught up 153 s, gaps 4.0 s / 4.4 s |
+| cherry | `amd-threadripper-pro-7965wx` | AMD Threadripper PRO 7965WX (24c/48t, 4.20 GHz) | 512 GB | 2x NVMe 1TB + 2x NVMe 4TB | 1.68 | DE-Frankfurt, JP-Tokyo, LT-Siauliai, NL-Amsterdam, SE-Stockholm, US-Chicago | qualified 2026-11-23 (LT): delivered 10-12 min, cold restart 137 s, 4 real staked swaps + 1 full maintenance; 2026-11-25 full maintenance (ods): delivered 10 min, gaps 3.3 s / 2.8 s; 2026-12-06 native handoff (ods, NL-Amsterdam): delivered 10 min, gaps 0.15 s / 0.16 s |
+| cherry | `amd-threadripper-pro-7975wx` | AMD Threadripper PRO 7975WX (32c/64t, 4.00 GHz) | 768 GB | 2x NVMe 1TB + 2x NVMe 4TB | 2.14 | DE-Frankfurt, JP-Tokyo, LT-Siauliai, NL-Amsterdam, SE-Stockholm, US-Chicago | qualified 2026-11-24 in DE-Frankfurt: delivered 11 min, cold restart 286 s |
+| cherry | `amd-epyc-9575F` | AMD EPYC 9575F (64c/128t, 3.30 GHz) | 384 GB | 2x NVMe 1TB + 2x NVMe 3TB | 2.31 | DE-Frankfurt, JP-Tokyo, LT-Siauliai, NL-Amsterdam, SE-Stockholm, SG-Singapore, US-Chicago | qualified 2026-11-24 in LT-Siauliai: delivered 13 min, cold restart 140 s (128 threads) |
 <!-- QUALIFIED-TABLE-FIREDANCER:END -->
 
 ### Agave standby
@@ -118,9 +118,9 @@ region is allowed in every region where the provider offers it.
 | Provider | Plan | CPU | RAM | Disks | €/h | Regions | Evidence |
 |---|---|---|---|---|---|---|---|
 | cherry | `amd-epyc-9354p` | AMD EPYC 9354P (32c/64t, 3.25 GHz) | 192 GB | 2x NVMe 1TB | 0.94 | DE-Frankfurt, LT-Siauliai, NL-Amsterdam, SE-Stockholm, SG-Singapore, US-Chicago | qualified 2026-12-18 in US-Chicago by hand (rehearsal + cold restart, not ods qualify), cold restart 689s; 188 GiB RAM: needs STANDBY_MIN_RAM_GIB<=180 |
-| cherry | `amd-threadripper-pro-7965wx` | AMD Threadripper PRO 7965WX (24c/48t, 4.20 GHz) | 512 GB | 2x NVMe 1TB + 2x NVMe 4TB | 1.68 | DE-Frankfurt, LT-Siauliai, NL-Amsterdam, SE-Stockholm | qualified 2026-11-25 in LT-Siauliai, cold restart 352s |
-| cherry | `amd-threadripper-pro-7975wx` | AMD Threadripper PRO 7975WX (32c/64t, 4.00 GHz) | 768 GB | 2x NVMe 1TB + 2x NVMe 4TB | 2.14 | DE-Frankfurt, LT-Siauliai, NL-Amsterdam, SE-Stockholm | qualified 2026-11-25 in DE-Frankfurt, cold restart 312s |
-| cherry | `amd-epyc-9575F` | AMD EPYC 9575F (64c/128t, 3.30 GHz) | 384 GB | 2x NVMe 1TB + 2x NVMe 3TB | 2.31 | DE-Frankfurt, LT-Siauliai, NL-Amsterdam, SE-Stockholm | qualified 2026-11-25 in DE-Frankfurt, cold restart 190s |
+| cherry | `amd-threadripper-pro-7965wx` | AMD Threadripper PRO 7965WX (24c/48t, 4.20 GHz) | 512 GB | 2x NVMe 1TB + 2x NVMe 4TB | 1.68 | DE-Frankfurt, JP-Tokyo, LT-Siauliai, NL-Amsterdam, SE-Stockholm, US-Chicago | qualified 2026-11-25 in LT-Siauliai, cold restart 352s |
+| cherry | `amd-threadripper-pro-7975wx` | AMD Threadripper PRO 7975WX (32c/64t, 4.00 GHz) | 768 GB | 2x NVMe 1TB + 2x NVMe 4TB | 2.14 | DE-Frankfurt, JP-Tokyo, LT-Siauliai, NL-Amsterdam, SE-Stockholm, US-Chicago | qualified 2026-11-25 in DE-Frankfurt, cold restart 312s |
+| cherry | `amd-epyc-9575F` | AMD EPYC 9575F (64c/128t, 3.30 GHz) | 384 GB | 2x NVMe 1TB + 2x NVMe 3TB | 2.31 | DE-Frankfurt, JP-Tokyo, LT-Siauliai, NL-Amsterdam, SE-Stockholm, SG-Singapore, US-Chicago | qualified 2026-11-25 in DE-Frankfurt, cold restart 190s |
 <!-- QUALIFIED-TABLE-AGAVE:END -->
 
 "Cold restart" = the standby's validator restarted with no local snapshot until caught up, snapshot
