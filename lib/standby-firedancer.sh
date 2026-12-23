@@ -114,6 +114,7 @@ for k in ('vote_history',):
 setkey('log', 'path', led + '/{name}/firedancer.log', 'ods: standby layout')
 setkey('net', 'interface', '@IFACE@', 'ods: discovered on the standby')
 setkey('net', 'provider', 'socket', 'ods: socket works on any NIC')
+setkey('gossip', 'host', '@GOSSIP_HOST@', 'ods: set on the standby if it is behind NAT, else empty')
 if dropmc == '1':
     def drop(m):
         items = [x for x in re.findall(r'"([^"]+)"', m.group(2)) if not 224 <= int(x.split('.')[0]) <= 239]

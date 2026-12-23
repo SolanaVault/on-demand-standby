@@ -28,6 +28,8 @@ set -uo pipefail
 . "$ODS_ROOT/lib/provider-cherry.sh"
 # shellcheck source=../lib/provider-vultr.sh
 . "$ODS_ROOT/lib/provider-vultr.sh"
+# shellcheck source=../lib/provider-aws.sh
+. "$ODS_ROOT/lib/provider-aws.sh"
 SWAP="$ODS_ROOT/bin/ods-swap"
 
 # ------------------------------------------------------------------ candidates / stock
@@ -39,11 +41,15 @@ candidates(){  # prints "provider plan region" rows allowed by qualification + -
   done
 }
 stock_lines(){
-  local c p; c=$(candidates)
+  local c p cap last; c=$(candidates)
+  # cheapest first, but STANDBY_LAST_PROVIDERS after all others; <PROVIDER>_MAX_PRICE_PER_HOUR
+  # replaces MAX_PRICE_PER_HOUR for one provider
   for p in $PROVIDERS; do
     "${p}_enabled" || continue
-    echo "$c" | awk -v p="$p" '$1==p' | "${p}_stock"
-  done | sort -k4 -n | awk -v cap="$MAX_PRICE_PER_HOUR" '$4<=cap'
+    cap=${p^^}_MAX_PRICE_PER_HOUR; cap=${!cap:-$MAX_PRICE_PER_HOUR}
+    case " $STANDBY_LAST_PROVIDERS " in *" $p "*) last=1;; *) last=0;; esac
+    echo "$c" | awk -v p="$p" '$1==p' | "${p}_stock" | awk -v cap="$cap" -v last="$last" '$4<=cap{print last, $0}'
+  done | sort -k1,1n -k5,5n | cut -d' ' -f2-
 }
 
 # ------------------------------------------------------------------ bundle
@@ -133,7 +139,7 @@ provision(){ local prov=$1 id=$2 plan=$3 region=$4 t0=$5 pip=$6 s ip="" w=0
   say "delivered in $(( ($(date +%s)-t0)/60 )) min: $ip"
   sshs "$ip" "rm -rf /root/ods-bundle && mkdir -p /root/ods-bundle && tar -C /root/ods-bundle -xzf -" < "$BUNDLE_TGZ" \
     || { say "bundle upload failed"; return 2; }
-  init(){ SSHS_TIMEOUT=$SETUP_MAX_S sshs "$ip" "/root/ods-bundle/standby-init.sh --primary-ip $pip ${STANDBY_EXTRA_SSH_SOURCES:+--extra-ssh $(printf %q "$STANDBY_EXTRA_SSH_SOURCES")} ${STANDBY_MAX_RX_MBIT:+--max-rx-mbit $STANDBY_MAX_RX_MBIT} $1" </dev/null 2>&1 | tee -a "$ODS_LOG"; }
+  init(){ SSHS_TIMEOUT=$SETUP_MAX_S sshs "$ip" "/root/ods-bundle/standby-init.sh --primary-ip $pip --public-ip $ip ${STANDBY_EXTRA_SSH_SOURCES:+--extra-ssh $(printf %q "$STANDBY_EXTRA_SSH_SOURCES")} ${STANDBY_MAX_RX_MBIT:+--max-rx-mbit $STANDBY_MAX_RX_MBIT} $1" </dev/null 2>&1 | tee -a "$ODS_LOG"; }
   init --check-only | grep '^RESULT {"ok":true' >/dev/null || { say "hardware check failed on $plan"; return 2; }
   # firewall FIRST, then confirm it with a NEW login right away (the box rolls it back after 3 min otherwise)
   init --firewall | grep -E '^\[|^RESULT' | tee >(cat >&2) | grep '^RESULT {"ok":true' >/dev/null || { say "firewall stage failed"; return 2; }
@@ -347,7 +353,7 @@ qualify(){
     s_caught_up "$ip" "$t" </dev/null 2>/dev/null && { caught=1; break; }; sleep 15; done
   cold=$(( $(date +%s)-t ))
   ((caught)) || { "$SWAP" status "$ip" </dev/null; qfail "not caught up ${cold}s after the cold restart: $plan NOT qualified"; }
-  local hw; hw=$(sshs "$ip" "nproc; awk '/MemTotal/{printf \"%dGiB\\n\", \$2/1048576}' /proc/meminfo; lsblk -dn -o SIZE,MODEL | tr -s ' ' | paste -sd ';'" </dev/null | paste -sd '|')
+  local hw; hw=$(sshs "$ip" "nproc --all; awk '/MemTotal/{printf \"%dGiB\\n\", \$2/1048576}' /proc/meminfo; lsblk -dn -o SIZE,MODEL | tr -s ' ' | paste -sd ';'" </dev/null | paste -sd '|')
   "$SWAP" status "$ip" </dev/null
   down
   # same plan = same hardware: qualify the plan in every region (proven in $region)

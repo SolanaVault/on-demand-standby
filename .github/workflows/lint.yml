@@ -21,6 +21,8 @@ jobs:
         run: |
           printf -- '--bam-url\nhttp://mainnet.bam.jito.wtf\n' > /tmp/a
           python3 -I standby/localize-endpoints.py config/regional-endpoints.conf args /tmp/a --plan
+      - name: AWS IAM policy is valid JSON
+        run: python3 -m json.tool config/aws-iam-policy.json >/dev/null
       - name: candidates file format
         run: |
-          awk '!/^[[:space:]]*(#|$)/ { if ($1 !~ /^(cherry|vultr)$/ || ($4 != "yes" && $4 != "no" && $4 != "off")) { print "bad line " NR ": " $0; bad=1 } } END { exit bad }' config/candidates.conf config/candidates-agave.conf
+          awk '!/^[[:space:]]*(#|$)/ { if ($1 !~ /^(cherry|vultr|aws)$/ || ($4 != "yes" && $4 != "no" && $4 != "off")) { print "bad line " NR ": " $0; bad=1 } } END { exit bad }' config/candidates.conf config/candidates-agave.conf

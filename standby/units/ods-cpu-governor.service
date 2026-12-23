@@ -1,4 +1,6 @@
 [Unit]
+# virtual machines (AWS) expose no frequency control: skip, do not fail
+ConditionPathExists=/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
 Description=CPU frequency governor = performance (ods)
 
 [Service]

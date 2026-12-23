@@ -107,13 +107,22 @@ CHERRY_OS_PARTITION_GB=50
 # Vultr (experimental, see README): enabled when the svi secret vultr-api-key is sealed.
 #VULTR_SECRET=vultr-api-key
 VULTR_OS_IDS="2760 2284"
+# AWS EC2 (see README "AWS"): enabled when the svi secret aws-access-key is sealed. One line,
+# ACCESS_KEY_ID:SECRET_ACCESS_KEY, of an IAM user with only config/aws-iam-policy.json.
+#AWS_SECRET=aws-access-key
+#AWS_UBUNTU_RELEASES="26.04 24.04"
+# Price cap for AWS instead of MAX_PRICE_PER_HOUR (in EUR, converted with USD_TO_EUR). Outbound
+# traffic is billed on top, per GB, and is not part of this price.
+#AWS_MAX_PRICE_PER_HOUR=5.0
+# Providers tried only when no other one has a qualified server in stock.
+#STANDBY_LAST_PROVIDERS="aws"
 
 # Candidate server types (provider plan region qualified). Qualification is per standby client:
 # default /etc/ods/candidates.conf (Firedancer) or candidates-agave.conf (Agave).
 #CANDIDATES_FILE=/etc/ods/candidates.conf
 # Never rent anything more expensive than this per hour (provider currency, EUR on Cherry).
 MAX_PRICE_PER_HOUR=3.0
-# Vultr bills in USD; converted with this factor for the price cap.
+# Vultr and AWS bill in USD; converted with this factor for the price cap.
 USD_TO_EUR=0.92
 
 # ---------------------------------------------------------------- standby

@@ -28,6 +28,10 @@ for p in cherry:
     pr = [x['price'] for x in p['pricing'] if x['unit'] == 'Hourly']
     spec[('cherry', p['slug'])] = (c['name'], c['cores'], c['threads'], c.get('frequency'), p['specs']['memory']['total'], st, pr[0] if pr else None)
 
+# AWS has no public plan API; on-demand prices of us-east-1 (Dec 2026), converted at 0.92 EUR/USD
+spec[('aws', 'r8id.12xlarge')] = ('Intel Xeon 6 (Granite Rapids)', 24, 48, 3.9, 384, '1x NVMe 2.85TB', 3.67)
+spec[('aws', 'i7i.12xlarge')] = ('Intel Xeon (Emerald Rapids)', 24, 48, 3.2, 384, '3x NVMe 3.75TB', 4.17)
+
 def table(rows):
     out = ['| Provider | Plan | CPU | RAM | Disks | €/h | Regions | Evidence |', '|---|---|---|---|---|---|---|---|']
     for (prov, plan), r in sorted(rows.items(), key=lambda kv: spec.get(kv[0], ('', 0, 0, 0, 0, '', 99))[6] or 99):

@@ -7,7 +7,7 @@ ODS_CONF=${ODS_CONF:-/etc/ods/ods.conf}
 ODS_STATE_DIR=${ODS_STATE_DIR:-/var/lib/ods}
 ODS_LOG=$ODS_STATE_DIR/ods.log
 ODS_STATE=$ODS_STATE_DIR/state.json
-PROVIDERS="cherry vultr"   # lib/provider-<name>.sh
+PROVIDERS="cherry vultr aws"   # lib/provider-<name>.sh
 ODS_KNOWN_HOSTS=$ODS_STATE_DIR/known_hosts
 
 # Fixed layout ON THE STANDBY (independent of the primary's paths; client specifics in lib/standby-*.sh).
@@ -28,9 +28,13 @@ ods_load_config(){
   # disk; they are in plaintext only in RAM, and the tokens only while a standby is rented.
   type -P svi >/dev/null || { echo "ods needs svi (sealed-validator-identity): https://github.com/SolanaVault/sealed-validator-identity" >&2; exit 2; }
   PRIMARY_STAKED_KEY=${PRIMARY_STAKED_KEY:-$(svi path identity)}
-  CHERRY_SECRET=${CHERRY_SECRET:-cherry-api-token}; VULTR_SECRET=${VULTR_SECRET:-vultr-api-key}
+  CHERRY_SECRET=${CHERRY_SECRET:-cherry-api-token}; VULTR_SECRET=${VULTR_SECRET:-vultr-api-key}; AWS_SECRET=${AWS_SECRET:-aws-access-key}
   CHERRY_TOKEN_FILE=${CHERRY_TOKEN_FILE:-$(svi path "$CHERRY_SECRET")}
   VULTR_KEY_FILE=${VULTR_KEY_FILE:-$(svi path "$VULTR_SECRET")}
+  AWS_KEY_FILE=${AWS_KEY_FILE:-$(svi path "$AWS_SECRET")}
+  AWS_UBUNTU_RELEASES=${AWS_UBUNTU_RELEASES:-26.04 24.04}; AWS_ROOT_GB=${AWS_ROOT_GB:-60}
+  AWS_MAX_PRICE_PER_HOUR=${AWS_MAX_PRICE_PER_HOUR:-5.0}
+  STANDBY_LAST_PROVIDERS=${STANDBY_LAST_PROVIDERS-aws}   # tried only after every other provider
   ODS_WIPE_TOKENS=${ODS_WIPE_TOKENS:-1}
   : "${STAKED_PUBKEY:?set STAKED_PUBKEY in $ODS_CONF}" "${PRIMARY_STAKED_KEY:?}"
   PRIMARY_CLIENT=${PRIMARY_CLIENT:-firedancer}

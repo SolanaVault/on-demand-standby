@@ -31,6 +31,8 @@ set -uo pipefail
 . "$ODS_ROOT/lib/provider-cherry.sh"
 # shellcheck source=../lib/provider-vultr.sh
 . "$ODS_ROOT/lib/provider-vultr.sh"
+# shellcheck source=../lib/provider-aws.sh
+. "$ODS_ROOT/lib/provider-aws.sh"
 ods_load_config
 
 CMD=${1:-}; HOST=${2:-}; shift 2 2>/dev/null || true

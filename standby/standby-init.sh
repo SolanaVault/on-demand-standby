@@ -2,7 +2,7 @@
 # Prepare a freshly delivered bare-metal box as a Firedancer or Agave STANDBY (junk identity).
 # Runs ON the standby as root, from the unpacked bundle directory. Idempotent.
 #
-#   ./standby-init.sh --primary-ip IP [--private-net CIDR] [--max-rx-mbit N] [--check-only]
+#   ./standby-init.sh --primary-ip IP [--public-ip IP] [--private-net CIDR] [--max-rx-mbit N] [--check-only]
 #
 # Nothing here depends on device or interface NAMES. Everything is discovered:
 #  - CPU/RAM/flags are checked against minimums (abort = unsuitable box)
@@ -27,9 +27,10 @@ localize(){ local fmt=$1; shift
 #   --firewall     load the firewall (SSH only from the primary) + 3 min automatic rollback,
 #                  which the caller cancels by touching /run/ods-fw-ok from a NEW login
 #   --setup        everything else; refuses unless the firewall was confirmed
-PRIMARY_IP=""; EXTRA_SSH=""; MODE=""
+PRIMARY_IP=""; PUBLIC_IP=""; EXTRA_SSH=""; MODE=""
 while [ $# -gt 0 ]; do case "$1" in
   --primary-ip) PRIMARY_IP=$2; shift 2;;
+  --public-ip) PUBLIC_IP=$2; shift 2;;
   --extra-ssh|--private-net) EXTRA_SSH=$2; shift 2;;
   --max-rx-mbit) MAX_RX_MBIT=$2; shift 2;;
   --check-only) MODE=check; shift;;
@@ -37,6 +38,7 @@ while [ $# -gt 0 ]; do case "$1" in
   --setup) MODE=setup; shift;;
   *) echo "unknown arg $1"; exit 2;; esac; done
 [[ "$PRIMARY_IP" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || { echo "need --primary-ip IPv4"; exit 2; }
+[[ -z "$PUBLIC_IP" || "$PUBLIC_IP" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || { echo "bad --public-ip"; exit 2; }
 [[ -z "${MAX_RX_MBIT:-}" || "$MAX_RX_MBIT" =~ ^[1-9][0-9]*$ ]] || { echo "bad --max-rx-mbit (Mbit/s, integer)"; exit 2; }
 [[ -z "$EXTRA_SSH" || "$EXTRA_SSH" =~ ^[0-9./,\ ]+$ ]] || { echo "bad --extra-ssh (IPv4/CIDR list)"; exit 2; }
 for c in ${EXTRA_SSH//,/ }; do [[ "$c" != */* || "${c#*/}" -ge 8 ]] || { echo "--extra-ssh $c is too broad (/8 minimum)"; exit 2; }; done
@@ -71,7 +73,13 @@ python3 -c "import sys; v=lambda x: tuple(map(int,x.split('.'))); sys.exit(0 if 
 IFACE=$(ip -o route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
 PUBIP=$(ip -o route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')
 [ -n "$IFACE" ] || fail "no default route"
-log "net: default route via $IFACE ($PUBIP)"
+# Behind 1:1 NAT (AWS) the interface has a private address: use the one the provider reported. Firedancer
+# refuses to start on a private address unless [gossip] host names the public one; on a server that
+# holds its public address itself, host stays empty (= the interface's address).
+GOSSIP_HOST=""
+if [ -n "$PUBLIC_IP" ] && [ "$PUBLIC_IP" != "$PUBIP" ]; then
+  log "net: default route via $IFACE ($PUBIP, public address $PUBLIC_IP)"; PUBIP=$PUBLIC_IP; GOSSIP_HOST=$PUBLIC_IP
+else log "net: default route via $IFACE ($PUBIP)"; fi
 
 # ------------------------------------------------------------------ 3. disk discovery
 # Already mounted from a previous run? Then reuse.
@@ -355,7 +363,7 @@ install -d -m 755 "$REL" /opt/firedancer/bin /etc/firedancer
 install -m 755 $FD_BIN_SRC "$REL/firedancer"; ln -sfn "$REL/firedancer" /opt/firedancer/bin/firedancer
 ver=$(/opt/firedancer/bin/firedancer --version 2>&1 || true)
 case "$ver" in *"$(cut -d- -f2 bin/release | tr -d v)"*) ;; *) fail "binary version mismatch ($ver vs $(cat bin/release))";; esac
-sed -e "s#@IFACE@#$IFACE#" config/standby.toml.in > /etc/firedancer/standby.toml
+sed -e "s#@IFACE@#$IFACE#" -e "s#@GOSSIP_HOST@#$GOSSIP_HOST#" config/standby.toml.in > /etc/firedancer/standby.toml
 localize toml /etc/firedancer/standby.toml || fail "cannot localize the regional endpoints"
 printf "FD_CONFIG=/etc/firedancer/standby.toml\nFD_CONFIGURE_STAGES=%s\nSTAKED_PUBKEY=%s\n" "$CONFIGURE_STAGES" "$STAKED_PUBKEY" > /etc/default/firedancer
 install -m 755 bin/ods-fd-junk-vh /usr/local/sbin/ods-fd-junk-vh   # ExecStartPre of firedancer.service

@@ -140,11 +140,42 @@ stock when you need it.
 | Provider | Status |
 |---|---|
 | [Cherry Servers](https://www.cherryservers.com) | **Working.** Hourly billing, API with live per-region stock. All qualified types above. |
+| [AWS EC2](https://aws.amazon.com/ec2/) | **Implemented, not qualified yet.** Last resort when no other provider has stock, see [AWS](#aws). |
 | [Vultr](https://www.vultr.com) bare metal | **Implemented, untested.** New Vultr accounts have a monthly-fee limit below the price of one bare-metal server, and Vultr declined to raise it for an account without history with them. The API calls were verified up to that refusal. If you have an established Vultr account, please qualify a plan and send a PR. |
 
 Adding a provider = one file `lib/provider-NAME.sh` implementing six functions
 (`_enabled`, `_stock`, `_create`, `_state`, `_destroy`, `_list_tagged`; see
 [lib/provider-cherry.sh](lib/provider-cherry.sh)). PRs for other hourly bare-metal providers are welcome.
+
+### AWS
+
+AWS rarely runs out of servers, but costs more, and it bills **outbound traffic** (about $0.09/GB in
+the US and EU, far more in some regions) on top of the hourly price that `ods stock` shows. A voting
+standby can send tens of GB per hour. ods therefore tries AWS only after every other provider
+(`STANDBY_LAST_PROVIDERS`), with its own price cap (`AWS_MAX_PRICE_PER_HOUR`).
+
+1. **Quota:** in Service Quotas > Amazon EC2, request at least 48 vCPUs for "Running On-Demand
+   Standard (A, C, D, H, I, M, R, T, Z) instances", in every region you want to use. New accounts
+   often start far below that.
+2. **IAM user** (not a role: ods runs outside AWS) without console access. Give it only the policy
+   [config/aws-iam-policy.json](config/aws-iam-policy.json): rent the two listed server types, and
+   delete or change only what is tagged `role=ods`. Create an access key for it.
+   Add a second inline policy so that the key works only from your primary's public IP (several
+   primaries: one user and key each, so that one can be revoked alone):
+   ```json
+   {"Version":"2012-10-17","Statement":[{"Sid":"OnlyFromThisPrimary","Effect":"Deny","Action":"*","Resource":"*",
+     "Condition":{"NotIpAddress":{"aws:SourceIp":"192.0.2.10/32"}}}]}
+   ```
+   Without it, a leaked key can rent as many of these servers as your quota allows.
+3. **Seal the key** as one line, `ACCESS_KEY_ID:SECRET_ACCESS_KEY`, without writing it to disk:
+   ```bash
+   sudo sh -c 'umask 077; cat > /dev/shm/aws-key'     # paste the line, Enter, Ctrl-D
+   sudo svi seal --secret aws-access-key /dev/shm/aws-key --remove-plaintext
+   ```
+4. `ods qualify aws r8id.12xlarge us-east-1`
+
+Each region needs its default VPC (every account has one unless it was deleted). ods creates one
+security group per validator there and leaves it in place; it costs nothing.
 
 ## Requirements
 
