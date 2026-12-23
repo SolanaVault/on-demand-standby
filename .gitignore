@@ -4,3 +4,4 @@
 *.json
 state/
 __pycache__/
+!config/aws-iam-policy.json
