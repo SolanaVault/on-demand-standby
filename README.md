@@ -110,7 +110,7 @@ region is allowed in every region where the provider offers it.
 | cherry | `amd-threadripper-pro-7965wx` | AMD Threadripper PRO 7965WX (24c/48t, 4.20 GHz) | 512 GB | 2x NVMe 1TB + 2x NVMe 4TB | 1.68 | DE-Frankfurt, JP-Tokyo, LT-Siauliai, NL-Amsterdam, SE-Stockholm, US-Chicago | qualified 2026-11-23 (LT): delivered 10-12 min, cold restart 137 s, 4 real staked swaps + 1 full maintenance; 2026-11-25 full maintenance (ods): delivered 10 min, gaps 3.3 s / 2.8 s; 2026-12-06 native handoff (ods, NL-Amsterdam): delivered 10 min, gaps 0.15 s / 0.16 s |
 | cherry | `amd-threadripper-pro-7975wx` | AMD Threadripper PRO 7975WX (32c/64t, 4.00 GHz) | 768 GB | 2x NVMe 1TB + 2x NVMe 4TB | 2.14 | DE-Frankfurt, JP-Tokyo, LT-Siauliai, NL-Amsterdam, SE-Stockholm, US-Chicago | qualified 2026-11-24 in DE-Frankfurt: delivered 11 min, cold restart 286 s |
 | cherry | `amd-epyc-9575F` | AMD EPYC 9575F (64c/128t, 3.30 GHz) | 384 GB | 2x NVMe 1TB + 2x NVMe 3TB | 2.31 | DE-Frankfurt, JP-Tokyo, LT-Siauliai, NL-Amsterdam, SE-Stockholm, SG-Singapore, US-Chicago | qualified 2026-11-24 in LT-Siauliai: delivered 13 min, cold restart 140 s (128 threads) |
-| aws | `r8id.12xlarge` | Intel Xeon 6 (Granite Rapids) (24c/48t, 3.90 GHz) | 384 GB | 1x NVMe 2.85TB | 3.67 | eu-central-1, us-east-1 | qualified 2026-12-23 in us-east-1: delivered 1 min, caught up 6.5 min after the order, cold restart 322s, lag max 8 slots over 10 min |
+| aws | `r8id.12xlarge` | Intel Xeon 6 (Granite Rapids) (24c/48t, 3.90 GHz) | 384 GB | 1x NVMe 2.85TB | 3.67 | ap-northeast-1, ap-south-1, ap-southeast-2, ca-central-1, eu-central-1, eu-north-1, eu-west-1, eu-west-2, us-east-1, us-east-2, us-west-2 | qualified 2026-12-23 in us-east-1: delivered 1 min, caught up 6.5 min after the order, cold restart 322s, lag max 8 slots over 10 min |
 <!-- QUALIFIED-TABLE-FIREDANCER:END -->
 
 ### Agave standby
@@ -122,7 +122,7 @@ region is allowed in every region where the provider offers it.
 | cherry | `amd-threadripper-pro-7965wx` | AMD Threadripper PRO 7965WX (24c/48t, 4.20 GHz) | 512 GB | 2x NVMe 1TB + 2x NVMe 4TB | 1.68 | DE-Frankfurt, JP-Tokyo, LT-Siauliai, NL-Amsterdam, SE-Stockholm, US-Chicago | qualified 2026-11-25 in LT-Siauliai, cold restart 352s |
 | cherry | `amd-threadripper-pro-7975wx` | AMD Threadripper PRO 7975WX (32c/64t, 4.00 GHz) | 768 GB | 2x NVMe 1TB + 2x NVMe 4TB | 2.14 | DE-Frankfurt, JP-Tokyo, LT-Siauliai, NL-Amsterdam, SE-Stockholm, US-Chicago | qualified 2026-11-25 in DE-Frankfurt, cold restart 312s |
 | cherry | `amd-epyc-9575F` | AMD EPYC 9575F (64c/128t, 3.30 GHz) | 384 GB | 2x NVMe 1TB + 2x NVMe 3TB | 2.31 | DE-Frankfurt, JP-Tokyo, LT-Siauliai, NL-Amsterdam, SE-Stockholm, SG-Singapore, US-Chicago | qualified 2026-11-25 in DE-Frankfurt, cold restart 190s |
-| aws | `r8id.12xlarge` | Intel Xeon 6 (Granite Rapids) (24c/48t, 3.90 GHz) | 384 GB | 1x NVMe 2.85TB | 3.67 | eu-central-1, us-east-1 | qualified 2026-12-23 in us-east-1: delivered 1 min, caught up 12 min after the order, cold restart 468s, lag max 5 slots over 10 min |
+| aws | `r8id.12xlarge` | Intel Xeon 6 (Granite Rapids) (24c/48t, 3.90 GHz) | 384 GB | 1x NVMe 2.85TB | 3.67 | ap-northeast-1, ap-south-1, ap-southeast-2, ca-central-1, eu-central-1, eu-north-1, eu-west-1, eu-west-2, us-east-1, us-east-2, us-west-2 | qualified 2026-12-23 in us-east-1: delivered 1 min, caught up 12 min after the order, cold restart 468s, lag max 5 slots over 10 min |
 <!-- QUALIFIED-TABLE-AGAVE:END -->
 
 "Cold restart" = the standby's validator restarted with no local snapshot until caught up, snapshot

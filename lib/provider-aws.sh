@@ -61,23 +61,26 @@ aws_quota(){
 try: print(int(json.load(sys.stdin)["Quota"]["Value"]))
 except (ValueError,KeyError,TypeError): pass'; }
 
+# one candidate row; every step is a remote call, so aws_stock runs the rows in parallel
+aws_stock_row(){ local plan=$1 region=$2 out vcpu nvme quota price
+  out=$(aws_ec2 "$region" DescribeInstanceTypes "InstanceType.1=$plan" | aws_xml '
+if err: sys.exit("aws %s %s: %s %s" % (sys.argv[1],sys.argv[2],err,msg))
+for i in r.findall("instanceTypeSet/item"): print(t(i,"vCpuInfo/defaultVCpus") or 0, t(i,"instanceStorageInfo/totalSizeInGB") or 0)' "$plan" "$region") || return
+  read -r vcpu nvme <<<"$out"
+  [ -n "$nvme" ] || { echo "aws: $plan is not offered in $region" >&2; return; }
+  [ "$nvme" -gt 0 ] || { echo "aws: $plan has no local NVMe (network disks only), skipped" >&2; return; }
+  quota=$(aws_quota "$region")
+  if [ -n "$quota" ] && [ "$quota" -lt "$vcpu" ]; then
+    echo "aws: $plan needs $vcpu vCPUs, the quota in $region is $quota: request an increase of 'Running On-Demand Standard instances' ($AWS_VCPU_QUOTA)" >&2; return; fi
+  price=$(aws_price "$plan" "$region")
+  [ -n "$price" ] || { echo "aws: no price for $plan in $region, skipped (the price cap cannot be checked)" >&2; return; }
+  awk -v p="$plan" -v r="$region" -v u="$price" -v f="$USD_TO_EUR" 'BEGIN{printf "aws %s %s %.3f\n",p,r,u*f}'; }
 aws_stock(){  # reads candidate rows "aws plan region" from stdin
-  local plan region out vcpu nvme quota price
+  local plan region
   while read -r _ plan region; do
     aws_unlocked || { echo "aws: access key sealed, $plan $region not checked" >&2; continue; }
-    out=$(aws_ec2 "$region" DescribeInstanceTypes "InstanceType.1=$plan" </dev/null | aws_xml '
-if err: sys.exit("aws %s %s: %s %s" % (sys.argv[1],sys.argv[2],err,msg))
-for i in r.findall("instanceTypeSet/item"): print(t(i,"vCpuInfo/defaultVCpus") or 0, t(i,"instanceStorageInfo/totalSizeInGB") or 0)' "$plan" "$region") || continue
-    read -r vcpu nvme <<<"$out"
-    [ -n "$nvme" ] || { echo "aws: $plan is not offered in $region" >&2; continue; }
-    [ "$nvme" -gt 0 ] || { echo "aws: $plan has no local NVMe (network disks only), skipped" >&2; continue; }
-    quota=$(aws_quota "$region" </dev/null)
-    if [ -n "$quota" ] && [ "$quota" -lt "$vcpu" ]; then
-      echo "aws: $plan needs $vcpu vCPUs, the quota in $region is $quota: request an increase of 'Running On-Demand Standard instances' ($AWS_VCPU_QUOTA)" >&2; continue; fi
-    price=$(aws_price "$plan" "$region" </dev/null)
-    [ -n "$price" ] || { echo "aws: no price for $plan in $region, skipped (the price cap cannot be checked)" >&2; continue; }
-    awk -v p="$plan" -v r="$region" -v u="$price" -v f="$USD_TO_EUR" 'BEGIN{printf "aws %s %s %.3f\n",p,r,u*f}'
-  done
+    aws_stock_row "$plan" "$region" </dev/null &
+  done; wait
 }
 
 # newest official Ubuntu server image (owner = Canonical) for a release, e.g. 24.04
@@ -158,12 +161,13 @@ aws_destroy(){ aws_ec2 "${1%%:*}" TerminateInstances "InstanceId.1=${1#*:}" | aw
 # every region of the candidates files (a region taken out of them is no longer watched)
 aws_regions(){ { awk '$1=="aws"{print $3}' "$CANDIDATES_FILE" /etc/ods/candidates.conf /etc/ods/candidates-agave.conf 2>/dev/null
   [ "$(state_get provider)" = aws ] && state_get region; } | sort -u; }
-aws_list_tagged(){ local region rc=0
-  for region in $(aws_regions); do
-    aws_ec2 "$region" DescribeInstances Filter.1.Name=tag:role Filter.1.Value.1=ods Filter.2.Name=tag:owner "Filter.2.Value.1=$ODS_OWNER_TAG" \
-      Filter.3.Name=instance-state-name Filter.3.Value.1=pending Filter.3.Value.2=running Filter.3.Value.3=stopping Filter.3.Value.4=stopped </dev/null | aws_xml '
+aws_list_region(){ aws_ec2 "$1" DescribeInstances Filter.1.Name=tag:role Filter.1.Value.1=ods Filter.2.Name=tag:owner "Filter.2.Value.1=$ODS_OWNER_TAG" \
+    Filter.3.Name=instance-state-name Filter.3.Value.1=pending Filter.3.Value.2=running Filter.3.Value.3=stopping Filter.3.Value.4=stopped </dev/null | aws_xml '
 if err: sys.exit("aws %s: %s %s" % (sys.argv[1],err,msg))
 for i in r.findall("reservationSet/item/instancesSet/item"):
     c=datetime.datetime.fromisoformat(t(i,"launchTime").replace("Z","+00:00"))
-    print("aws", sys.argv[1]+":"+t(i,"instanceId"), t(i,"ipAddress") or "-", int(c.timestamp()))' "$region" || rc=1
-  done; return $rc; }
+    print("aws", sys.argv[1]+":"+t(i,"instanceId"), t(i,"ipAddress") or "-", int(c.timestamp()))' "$1"; }
+# fails if any region could not be read: an unseen standby must not look like "none"
+aws_list_tagged(){ local region pid rc=0 pids=()
+  for region in $(aws_regions); do aws_list_region "$region" & pids+=($!); done
+  for pid in "${pids[@]}"; do wait "$pid" || rc=1; done; return $rc; }
