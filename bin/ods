@@ -353,6 +353,15 @@ qualify(){
     s_caught_up "$ip" "$t" </dev/null 2>/dev/null && { caught=1; break; }; sleep 15; done
   cold=$(( $(date +%s)-t ))
   ((caught)) || { "$SWAP" status "$ip" </dev/null; qfail "not caught up ${cold}s after the cold restart: $plan NOT qualified"; }
+  # one caught-up reading right after a restart proves little: watch the lag for QUALIFY_WATCH_S
+  local lag n=0 late=0 maxlag=0 tw; tw=$(date +%s)
+  ((QUALIFY_WATCH_S)) && say "caught up ${cold}s after the cold restart; watching the lag for $((QUALIFY_WATCH_S/60)) min"
+  while (( $(date +%s)-tw < QUALIFY_WATCH_S )); do
+    sleep 20; lag=$(lag_of "$(s_slot "$ip" </dev/null)"); n=$((n+1)); echo "    lag $lag" >&2
+    ((lag>SWAP_MAX_LAG)) && late=$((late+1)); ((lag>maxlag && lag<999999)) && maxlag=$lag
+  done
+  ((n==0 || late*10<=n)) || { "$SWAP" status "$ip" </dev/null; qfail "lag above $SWAP_MAX_LAG in $late of $n checks after the cold restart: $plan NOT qualified"; }
+  ((n)) && say "lag stayed low: max $maxlag slots, $late of $n checks above $SWAP_MAX_LAG (or unreadable)"
   local hw; hw=$(sshs "$ip" "nproc --all; awk '/MemTotal/{printf \"%dGiB\\n\", \$2/1048576}' /proc/meminfo; lsblk -dn -o SIZE,MODEL | tr -s ' ' | paste -sd ';'" </dev/null | paste -sd '|')
   "$SWAP" status "$ip" </dev/null
   down

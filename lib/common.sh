@@ -69,6 +69,8 @@ ods_load_config(){
   AUTO_RESTAKE=${AUTO_RESTAKE:-0}; AUTO_RESTAKE_QUIET_SLOTS=${AUTO_RESTAKE_QUIET_SLOTS:-150}
   # a standby without SSH this long during setup/catch-up is lost (deleted; next candidate), and at
   # most this many servers are rented per `ods up`
+  QUALIFY_WATCH_S=${QUALIFY_WATCH_S:-600}   # ods qualify: watch the lag this long after the cold restart
+  [[ "$QUALIFY_WATCH_S" =~ ^[0-9]+$ ]] || { echo "QUALIFY_WATCH_S must be a whole number of seconds" >&2; exit 2; }
   DARK_MAX_S=${DARK_MAX_S:-120}; STANDBY_MAX_TRIES=${STANDBY_MAX_TRIES:-3}
   WATCHDOG_ALERT_AFTER_H=${WATCHDOG_ALERT_AFTER_H:-3}; WATCHDOG_DELETE_AFTER_H=${WATCHDOG_DELETE_AFTER_H:-6}
   PUBLIC_RPCS=${PUBLIC_RPCS:-https://api.mainnet-beta.solana.com}
