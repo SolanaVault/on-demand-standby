@@ -336,7 +336,9 @@ global known_hosts file (`-F none`), where root could otherwise switch sharing b
     it in `STANDBY_AGAVE_DROP_ARGS`, add replacements with `STANDBY_AGAVE_EXTRA_ARGS`. Programs that
     run next to the validator against its ledger (e.g. Harmonic's `harmonic-scheduler`) are found
     automatically and run on the standby too, same binary and arguments
-    (`STANDBY_AGAVE_COMPANIONS`). File capabilities (`setcap`) are copied.
+    (`STANDBY_AGAVE_COMPANIONS`). File capabilities (`setcap`) are copied, and so is
+    `SOLANA_METRICS_CONFIG`, so metrics reporting goes on while the standby votes
+    (`STANDBY_AGAVE_METRICS`).
     With a Firedancer primary there is nothing to mirror: set `STANDBY_AGAVE_BIN` and
     `STANDBY_AGAVE_ARGS_FILE` (a command-line template, checked the same way) instead.
   - Firedancer: your binary, and a standby TOML derived from yours (throwaway identity, standby

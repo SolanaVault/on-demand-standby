@@ -65,6 +65,9 @@ FD_PROMOTE_TIMEOUT=120
 # Programs that run next to the validator against its ledger (e.g. Harmonic's harmonic-scheduler)
 # run on the standby too, same binary and arguments: auto (found by --ledger) | none | names.
 #STANDBY_AGAVE_COMPANIONS=auto
+# Solana cluster metrics (SOLANA_METRICS_CONFIG): auto (what the running validator has) | none | a
+# value. The Solana Foundation Delegation Program requires reporting. Mainnet value from Anza's docs:
+#STANDBY_AGAVE_METRICS="host=https://metrics.solana.com:8086,db=mainnet-beta,u=mainnet-beta_write,p=password"
 # Agave standby for a FIREDANCER primary (e.g. to move the validator from Firedancer to Agave:
 # failover to the Agave standby, rebuild this host as Agave, set PRIMARY_CLIENT=agave, failback).
 # There is no running agave-validator to mirror, so give the build and a command-line template

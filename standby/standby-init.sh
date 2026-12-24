@@ -293,6 +293,8 @@ L=$LED_MNT/$FD_NAME
 # the primary's command line (one argument per line), made host-independent by `ods bundle`
 cp config/agave.args /etc/agave/standby.args
 grep -qx -- "--identity" /etc/agave/standby.args && grep -qxF -- "$J" /etc/agave/standby.args || fail "standby.args does not use the junk identity $J"
+# SOLANA_METRICS_CONFIG for the validator, empty = none (holds a password)
+if [ -s config/metrics ]; then install -m 600 -o "$FD_USER" -g "$FD_USER" config/metrics /etc/agave/metrics; else rm -f /etc/agave/metrics; fi
 shopt -s nullglob; LOC=(/etc/agave/standby.args /etc/agave/companions/*.args); shopt -u nullglob
 localize args "${LOC[@]}" || fail "cannot localize the regional endpoints"
 
@@ -324,6 +326,7 @@ else sed -i '/^--no-snapshot-fetch$/d' /etc/agave/standby.args; log "no local sn
 cat > $AG/standby-validator.sh <<'SH'
 #!/bin/bash
 mapfile -t A < /etc/agave/standby.args
+if [ -s /etc/agave/metrics ]; then SOLANA_METRICS_CONFIG=$(</etc/agave/metrics); export SOLANA_METRICS_CONFIG; fi
 exec /opt/agave/active/agave-validator "${A[@]}"
 SH
 cat > $AG/companion.sh <<'SH'

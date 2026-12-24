@@ -145,6 +145,24 @@ for x in out:
 PY
 }
 
+# Solana cluster metrics: Agave reports only when SOLANA_METRICS_CONFIG is in its environment, which
+# the command line above does not carry. STANDBY_AGAVE_METRICS: auto (default: the running
+# validator's own value) | none | a value. Prints the value, or nothing. It holds a password: never
+# print it, s_agave_metrics_label is for people.
+s_agave_metrics(){ local v=${STANDBY_AGAVE_METRICS:-auto} pid k
+  case "$v" in
+    none) return 0;;
+    auto) [ "$S_FROM_FILE" = 1 ] && return 0
+      pid=$(p_pid); [ -r "/proc/$pid/environ" ] || { echo "cannot read the environment of the validator (pid $pid)" >&2; return 1; }
+      v=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^SOLANA_METRICS_CONFIG=//p' | tail -1);;
+  esac
+  [ -n "$v" ] || return 0
+  # Agave refuses to start on a malformed value
+  [[ "$v" =~ ^[^=,[:space:]]+=[^=,[:space:]]+(,[^=,[:space:]]+=[^=,[:space:]]+){3}$ ]] || { echo "SOLANA_METRICS_CONFIG / STANDBY_AGAVE_METRICS is not host=...,db=...,u=...,p=..." >&2; return 1; }
+  for k in host db u p; do [[ ",$v" == *",$k="* ]] || { echo "SOLANA_METRICS_CONFIG / STANDBY_AGAVE_METRICS: $k= is missing" >&2; return 1; }; done
+  printf '%s\n' "$v"; }
+s_agave_metrics_label(){ tr ',' '\n' | grep -E '^(host|db)=' | paste -sd' '; }
+
 # Companion processes: other programs the primary runs against the same ledger (e.g. Harmonic's
 # harmonic-scheduler next to Salsa 4.x). The standby runs them too, same binary, same arguments.
 # Prints "PID NAME" lines. STANDBY_AGAVE_COMPANIONS: auto (default) | none | names to keep.
@@ -229,6 +247,7 @@ print("agave-%s-%s" % (m.group(1) if m else "x", s.group(1) if s else "x"))' "$v
   glibc=$(objdump -T "$d/bin/agave-validator" "$d/bin/solana-keygen" 2>/dev/null | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -1)
   s_agave_args > "$d/config/agave.args" || return 1
   s_agave_snapshot_args >> "$d/config/agave.args" || return 1
+  (umask 077; s_agave_metrics > "$d/config/metrics") || return 1
   local cp cn
   mkdir -p "$d/bin/companions" "$d/config/companions"
   while read -r cp cn; do
@@ -267,6 +286,10 @@ s_doctor(){
     else printf '  ok   standby command line derived from the running primary (%s args)\n' "$(wc -l <<<"$args")"; fi
     printf '         %s\n' "$(tr '\n' ' ' <<<"$args" | fold -w 110 -s | sed '2,$s/^/         /')"
   else printf '  FAIL standby command line: %s\n' "$args"; bad=1; fi
+  local m
+  if ! m=$(s_agave_metrics 2>&1); then printf '  FAIL Solana metrics: %s\n' "$m"; bad=1
+  elif [ -n "$m" ]; then printf '  ok   the standby reports Solana metrics too (%s)\n' "$(s_agave_metrics_label <<<"$m")"
+  else echo "  info the standby will not report Solana metrics (no SOLANA_METRICS_CONFIG; see STANDBY_AGAVE_METRICS). The Solana Foundation Delegation Program requires reporting"; fi
   local cp cn ca n=0 t u
   while read -r cp cn; do
     [ -n "$cn" ] || continue; n=$((n+1))
