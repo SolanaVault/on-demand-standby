@@ -182,6 +182,11 @@ SWAP_MAX_LAG=30
 # Pause: touch /var/lib/ods/no-restake. See SAFETY.md, "Auto-restake".
 AUTO_RESTAKE=0
 AUTO_RESTAKE_QUIET_SLOTS=150
+# Only with an on-crash standby (OCS) whose guard runs on this machine (/etc/ocs/guard.json exists):
+# commands that pause it (until resumed) and resume it. ods runs them as root around a move to a standby
+# and back; a move is refused if the pause fails. AUTO_RESTAKE is ignored while the guard is installed.
+#OCS_PAUSE_CMD="runuser -u <user> -- env AWS_PROFILE=<profile> /path/to/ocs pause hold"
+#OCS_RESUME_CMD="runuser -u <user> -- env AWS_PROFILE=<profile> /path/to/ocs resume"
 # Watchdog: alert on standbys older than ALERT_AFTER_H, delete unstaked ones older than DELETE_AFTER_H.
 WATCHDOG_ALERT_AFTER_H=3
 WATCHDOG_DELETE_AFTER_H=6

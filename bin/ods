@@ -265,6 +265,8 @@ failover(){
   say "FAILOVER: rent a standby and move the staked identity to it"
   [ "$(p_id)" = "$STAKED_PUBKEY" ] || die "this primary is not running the staked identity - nothing to fail over"
   [ -s "$ODS_STATE" ] && die "a standby is already recorded ($(state_get ip)) - check: ods status"
+  if ocs_guard && { [ -z "$OCS_PAUSE_CMD" ] || [ -z "$OCS_RESUME_CMD" ]; }; then
+    die "an OCS guard is installed ($OCS_GUARD_CONFIG): set OCS_PAUSE_CMD and OCS_RESUME_CMD in $ODS_CONF first"; fi
   local why; why=$(p_preflight) || die "not ready for a failover: $why"
   [ "${YES:-0}" = 1 ] || { ask_yes "rent a standby and move the STAKED identity to it?" || die "not confirmed (or no terminal to confirm on: run it in a terminal, or pass --yes)"; }
   local ip rc
@@ -396,6 +398,7 @@ watchdog(){
   if [ -s "$ODS_STATE" ] && valid_ip "$(state_get ip)" && [ "$(p_id)" != "$STAKED_PUBKEY" ] && [ "$(standby_state "$(state_get ip)")" != staked ]; then
     alert "watchdog: NEITHER the primary nor standby $(state_get ip) reports the staked identity"; fi
   both_staked_check
+  [ -e "$ODS_STATE_DIR/ocs-paused" ] && [ ! -s "$ODS_STATE" ] && alert "watchdog: the on-crash standby (OCS) is still paused by an earlier ods move and does NOT protect this validator - if this primary votes: $OCS_RESUME_CMD, then rm $ODS_STATE_DIR/ocs-paused"
   while read -r prov id ip created <&3; do
     [ -n "$prov" ] || continue
     [[ "$created" =~ ^[0-9]+$ ]] || { alert "watchdog: cannot read age of $prov $id"; continue; }
@@ -421,11 +424,13 @@ watchdog(){
 #    key since the history was last written, and that was before this process started)
 #  - it has caught up (lag <= SWAP_MAX_LAG), and nobody votes: the vote account's lastVote is
 #    >= AUTO_RESTAKE_QUIET_SLOTS behind the cluster and does not move for 20 s
+#  - no OCS guard is installed (/etc/ocs/guard.json): an on-crash standby owns the identity after a crash
 #  - $ODS_STATE_DIR/no-restake does not exist (touch it to keep the primary on junk)
 # One attempt per validator process (PID): a failure alerts and is never retried automatically.
 restake(){
   [ "${AUTO_RESTAKE:-0}" = 1 ] || return 0
   [ -e "$ODS_STATE_DIR/no-restake" ] && return 0
+  ocs_guard && return 0                           # an on-crash standby may be taking the key right now
   [ -s "$ODS_STATE" ] && return 0                 # a standby exists: failover/failback own the identity
   local id junk pid vb f a b c n why rc tried=$ODS_STATE_DIR/restake.pid
   id=$(p_id); [[ "$id" =~ ^$B58$ ]] && [ "$id" != "$STAKED_PUBKEY" ] || return 0   # staked / unknown: nothing to do
@@ -493,6 +498,10 @@ doctor(){
   else echo "  FAIL staked key is plaintext on disk ($PRIMARY_STAKED_KEY): svi seal it (--remove-plaintext) and drop PRIMARY_STAKED_KEY from $ODS_CONF"; bad=1; fi
   if [ ! -s "$PRIMARY_STAKED_KEY" ] && svi is-sealed identity; then echo "  hint the staked key is sealed: sudo svi unseal identity"; fi
   p_doctor
+  if ocs_guard; then
+    chk "OCS guard installed: OCS_PAUSE_CMD and OCS_RESUME_CMD set" test -n "$OCS_PAUSE_CMD" -a -n "$OCS_RESUME_CMD"
+    [ "$AUTO_RESTAKE" = 1 ] && echo "  --   AUTO_RESTAKE=1 is ignored while the OCS guard is installed"
+    [ -e "$ODS_STATE_DIR/ocs-paused" ] && [ ! -s "$ODS_STATE" ] && echo "  WARN OCS was paused by ods and not resumed: $OCS_RESUME_CMD"; fi
   primary_endpoints_check
   s_doctor
   chk "SSH key for standbys (public half $SSH_KEY_PUB)" test -s "$SSH_KEY_PUB"

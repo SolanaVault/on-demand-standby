@@ -77,6 +77,7 @@ ods_load_config(){
   ALERT_CMD=${ALERT_CMD:-logger -t ods}
   STANDBY_CONFIGURE_STAGES=${STANDBY_CONFIGURE_STAGES:-hugetlbfs sysctl irq-affinity irq-balance kworkers cpuset console snapshots}
   [[ -z "${STANDBY_MAX_RX_MBIT:-}" || "$STANDBY_MAX_RX_MBIT" =~ ^[1-9][0-9]*$ ]] || { echo "STANDBY_MAX_RX_MBIT must be a whole number of Mbit/s" >&2; exit 2; }
+  OCS_GUARD_CONFIG=${OCS_GUARD_CONFIG:-/etc/ocs/guard.json}; OCS_PAUSE_CMD=${OCS_PAUSE_CMD:-}; OCS_RESUME_CMD=${OCS_RESUME_CMD:-}
   mkdir -p "$ODS_STATE_DIR"; chmod 700 "$ODS_STATE_DIR"
   [[ "$STAKED_PUBKEY" =~ ^[1-9A-HJ-NP-Za-km-z]{32,44}$ ]] || { echo "STAKED_PUBKEY is not a base58 pubkey" >&2; exit 2; }
   [[ "$SWAP_MAX_LAG" =~ ^[0-9]+$ && "$AUTO_RESTAKE_QUIET_SLOTS" =~ ^[0-9]+$ && "$DELIVERY_MAX_S" =~ ^[0-9]+$ && "$CATCHUP_MAX_S" =~ ^[0-9]+$ && "$FD_FAILOVER_TUNNEL_PORT" =~ ^[0-9]+$ && "$FD_PROMOTE_TIMEOUT" =~ ^[0-9]+$ && "$DARK_MAX_S" =~ ^[0-9]+$ && "$STANDBY_MAX_TRIES" =~ ^[1-9][0-9]*$ ]] || { echo "numeric settings must be integers" >&2; exit 2; }
@@ -88,6 +89,18 @@ ods_load_config(){
   s_load_config        # standby adapter: S_* layout on the standby
   ODS_OWNER_TAG=ods-${STAKED_PUBKEY:0:12}   # provider tag: which validator a standby belongs to
 }
+
+# On-crash standby (OCS, a separate project) moves the staked key by itself when votes stop. While its
+# guard is installed here: no auto-restake, and OCS is paused from before a swap to a standby until
+# this primary votes again (SAFETY.md, "Together with an on-crash standby").
+ocs_guard(){ [ -e "$OCS_GUARD_CONFIG" ]; }
+ocs_run(){ timeout 60 env -u ODS_LOCK_HELD bash -c "$1" </dev/null 9>&- >/dev/null; }
+ocs_pause(){ ocs_guard || return 0
+  [ -n "$OCS_PAUSE_CMD" ] && [ -n "$OCS_RESUME_CMD" ] || return 1
+  : > "$ODS_STATE_DIR/ocs-paused" && ocs_run "$OCS_PAUSE_CMD"; }
+ocs_resume(){ [ -e "$ODS_STATE_DIR/ocs-paused" ] || return 0      # not paused by ods
+  if ocs_run "$OCS_RESUME_CMD"; then rm -f "$ODS_STATE_DIR/ocs-paused"; say "on-crash standby (OCS) resumed"
+  else alert "could not resume the on-crash standby (OCS): it stays paused and does NOT protect this validator - resume it by hand: $OCS_RESUME_CMD"; return 1; fi; }
 
 valid_ip(){ [[ "$1" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; }
 

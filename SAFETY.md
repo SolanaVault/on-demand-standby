@@ -91,6 +91,17 @@ nothing:
 One attempt per validator process (PID). After it: votes must advance on chain within 60 s; every
 outcome is alerted, a failure is never retried automatically.
 
+## Together with an on-crash standby (OCS)
+
+OCS moves the staked key to a server in AWS by itself when votes stop landing. Its guard on this machine
+(`/etc/ocs/guard.json`) tells ods that it is in use. Then two rules hold, so that never both act:
+
+- **No auto-restake.** After a crash OCS may be taking the key at that very moment, and a check of the
+  chain cannot see that. `ods restake` does nothing while the guard is installed, whatever `AUTO_RESTAKE` says.
+- **OCS is paused while a standby votes.** `ods-swap to-standby` runs `OCS_PAUSE_CMD` before the key leaves
+  this primary and refuses the move if that fails. It resumes OCS if nothing was changed, or after the
+  move back, once votes from this primary are seen on chain. After an incomplete swap OCS stays paused.
+
 ## Native Firedancer handoff (`FD_NATIVE_FAILOVER=1`): how the invariants hold
 
 The switch (steps "primary -> junk, vote history, standby -> staked" and back) is replaced by one

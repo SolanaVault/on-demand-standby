@@ -63,7 +63,8 @@ if [ "$SSH_MUX" = 1 ]; then
 fi
 
 ok(){ printf '  OK %s\n' "$*"; }
-refuse(){ say "REFUSED (nothing changed): $*"; alert "swap refused (nothing changed): $*"; exit $EX_REFUSED; }
+OCS_UNDO=0   # 1 = this run paused OCS and nothing has changed yet: a refusal resumes it
+refuse(){ say "REFUSED (nothing changed): $*"; alert "swap refused (nothing changed): $*"; ((OCS_UNDO)) && ocs_resume; exit $EX_REFUSED; }
 run(){ if ((DRY)); then printf '  DRY-RUN would run:'; printf ' %q' "$@"; echo; else "$@"; fi; }
 # all questions are asked BEFORE the first identity change; afterwards nothing waits for a human
 confirm(){ ((YES||DRY)) && return 0; ask_yes "$*" || refuse "not confirmed"; }
@@ -369,6 +370,10 @@ to_standby(){
   if native_failover; then ((DRY)) && { echo "  DRY-RUN: push key to $S_STAKED_KEY, wait for a safe window (firedancer), standby: firedancer failover promote via SSH forward 127.0.0.1:$FD_FAILOVER_TUNNEL_PORT -> $(p_failover_target), primary -> its junk key"; return 0; }
   else ((DRY)) && { echo "  DRY-RUN: push key to $S_STAKED_KEY, wait for a safe window ($PRIMARY_CLIENT), primary -> junk, copy fresh $(p_vh_file), standby -> staked"; return 0; }; fi
 
+  # OCS must not read the short gap, or a problem on the standby, as a crash
+  if ocs_guard; then OCS_UNDO=1; ocs_pause || refuse "an OCS guard is installed, but OCS could not be paused (OCS_PAUSE_CMD / OCS_RESUME_CMD in $ODS_CONF)"
+    ok "on-crash standby (OCS) paused until this primary votes again"; fi
+
   say "1/5 push staked key to standby tmpfs ($S_STAKED_KEY)"
   # until committed: on any exit shred the key copy - unless the standby reports staked (it then
   # needs the key file for a restart-free hand-back/restore; changed() has alerted the state)
@@ -414,6 +419,7 @@ to_primary(){
   for i in $(seq 1 $((VERIFY/10))); do sleep 10; echo "  t+$((i*10))s primary=$(stable p_state) $(p_status_extra) vote=[$(vote_state)]"; done
   votes_advancing || { alert "this primary runs the staked identity but its votes are NOT observed on chain - check now: ods-swap status $HOST"; exit $EX_CHANGED; }
   ok "votes from this primary observed on chain"
+  ocs_resume || true
 }
 
 # ================================================================== rehearsal (throwaway keys only)
